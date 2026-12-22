@@ -52,6 +52,12 @@ def current_admin(user=Depends(current_user)):
 
 
 def current_doctor(user=Depends(current_user)):
-    if user["role"] not in {"doctor", "admin"}:
+    if user["role"] != "doctor":
         raise HTTPException(403, "仅医师可以操作")
+    return user
+
+
+def current_patient(user=Depends(current_user)):
+    if user["role"] != "patient":
+        raise HTTPException(403, "仅患者可以操作")
     return user

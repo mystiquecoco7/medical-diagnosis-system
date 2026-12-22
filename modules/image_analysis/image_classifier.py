@@ -15,7 +15,7 @@ class ChestPneumoniaClassifier:
         if model_path is None:
             current_dir = os.path.dirname(os.path.abspath(__file__))
             project_root = os.path.dirname(os.path.dirname(current_dir))
-            model_path = os.path.join(project_root, "models", "pneumonia_resnet18.pth")
+            model_path = os.getenv("MMADS_MODEL_PATH") or os.path.join(project_root, "models", "pneumonia_resnet18.pth")
 
         self.model_path = model_path
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")

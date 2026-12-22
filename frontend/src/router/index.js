@@ -16,11 +16,24 @@ const router = createRouter({
       component: () => import('@/components/MainView.vue'),
       children:[
         {
+          path: 'AccountSetup',
+          name: 'AccountSetup',
+          component: () => import('@/components/modules/AccountSetup.vue'),
+          meta: { title: '完善个人资料 - MMADS', roles: ['patient', 'doctor', 'doctor_pending'] }
+        },
+        {
+          path: 'ClinicalWorkspace',
+          name: 'ClinicalWorkspace',
+          component: () => import('@/components/modules/ClinicalWorkspace.vue'),
+          meta: { title: '检查工作台 - MMADS', roles: ['doctor', 'patient'] }
+        },
+        {
           path: 'MultimodalDiagnosis',
           name: 'MultimodalDiagnosis',
           component: () => import('@/components/modules/MultimodalDiagnosis.vue'),
           meta: {
-            title: '智能多模态诊断 - 智能多模态辅助诊疗系统'
+            title: '智能多模态诊断 - 智能多模态辅助诊疗系统',
+            roles: ['doctor']
           }
         },
         {
@@ -51,7 +64,8 @@ const router = createRouter({
           path: 'MedicalRecordOverview',
           name: 'MedicalRecordOverview',
           meta: {
-            title: '病历概览 - 智能多模态辅助诊疗系统'
+            title: '病历概览 - 智能多模态辅助诊疗系统',
+            roles: ['doctor', 'patient']
           },
           component: () => import('@/components/modules/MedicalRecordOverview.vue'),
         },
@@ -59,7 +73,8 @@ const router = createRouter({
           path: 'MedicalRecordInner',
           name: 'MedicalRecordInner',
           meta: {
-            title: '病历详情 - 智能多模态辅助诊疗系统'
+            title: '病历详情 - 智能多模态辅助诊疗系统',
+            roles: ['doctor', 'patient']
           },
           component: () => import('@/components/modules/MedicalRecordInner.vue'),
         },
@@ -146,6 +161,10 @@ router.beforeEach((to, from, next) => {
   }
   if (to.name === 'AdminPanel' && sessionStorage.getItem('role') !== 'admin') {
     return next({ name: 'HomePage' });
+  }
+  const role = sessionStorage.getItem('role');
+  if (to.meta.roles && !to.meta.roles.includes(role)) {
+    return next({ name: role === 'admin' ? 'AdminPanel' : role === 'patient' ? 'ClinicalWorkspace' : 'PersonalPage' });
   }
   if (to.meta.title) {
     document.title = to.meta.title

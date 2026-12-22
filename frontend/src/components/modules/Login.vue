@@ -106,11 +106,8 @@ export default
                       
                       setTimeout(() => {
                           // ← 根据角色跳转不同页面
-                          if (role === 'admin') {
-                              this.$router.push('/main/AdminDashboard');
-                          } else {
-                              this.$router.push('/main/HomePage');
-                          }
+                          const destination = res.data.data.needsProfile ? 'AccountSetup' : ({admin: 'AdminPanel', patient: 'ClinicalWorkspace', doctor: 'ClinicalWorkspace', doctor_pending: 'AccountSetup'}[role] || 'PersonalPage');
+                          this.$router.push({name: destination});
                       }, 1000);
                   } else {
                       this.isLoginWaiting = false;

@@ -399,11 +399,6 @@ export default
                   <el-icon><Aim /></el-icon>&nbsp;<span class="PsyChat-Span02">添加事项</span>
                 </div>
               </div>
-              <div class="PsyChat-Div07 colorful-div-common">
-                <div class="PsyChat-SendButtonDiv" @click="il_aiAncillaryAnalysis()">
-                  🤖&nbsp;<span class="PsyChat-Span02">AI辅助分析</span>
-                </div>
-              </div>
             </div>
           </div>
         </div>

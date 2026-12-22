@@ -88,7 +88,7 @@ export default
         return this.userName;
       },
       userType_text() {
-        return {admin: '管理员', doctor: '医生', patient: '患者'}[this.userRole] ?? '未标明';
+        return {admin: '管理员', doctor: '医生', patient: '患者', doctor_pending: '医师资质待审核'}[this.userRole] ?? '未标明';
       },
       userSex_text() {
         if(this.userSexPermission === 1 && this.userId!==this.aimUserId){
@@ -257,12 +257,6 @@ export default
               return;
           }
           
-          if (this.InfoForm.userType == -1) {
-              msgHandle("修改失败：请您选择用户类型");
-              this.isModifyInfo = false;
-              return;
-          }
-          
           if (this.InfoForm.userSex == -1) {
               msgHandle("修改失败：请您选择性别");
               this.isModifyInfo = false;
@@ -316,7 +310,6 @@ export default
               modifyUserInfo({
                   userId: this.userId,
                   userName: this.InfoForm.userName,
-                  userType: this.InfoForm.userType,
                   userSex: this.InfoForm.userSex,
                   userSexPermission: userSexPermission,
                   userAge: this.InfoForm.userAge,
@@ -686,11 +679,7 @@ export default
             </el-radio-group>
           </el-form-item>
           <el-form-item label="用户类型">
-            <el-radio-group v-model="InfoForm.userType">
-              <el-radio-button :label="0">患者</el-radio-button>
-              <el-radio-button :label="1">医师</el-radio-button>
-              <el-radio-button :label="2">其他人员</el-radio-button>
-            </el-radio-group>
+            <span>{{ userType_text }}</span>
           </el-form-item>
           <el-form-item label="您的年龄">
             <el-input v-model="InfoForm.userAge" autocomplete="off" />

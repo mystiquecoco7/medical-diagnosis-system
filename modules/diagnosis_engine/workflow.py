@@ -2,7 +2,8 @@
 from typing import Dict, Any
 from threading import Lock
 from utils.logger import medical_log
-from modules.image_analysis.image_processor import MedicalImageProcessor
+from modules.image_analysis.image_processor import MedicalImageProcessor, PREPROCESS_PROFILE
+from utils.file_utils import get_file_hash
 from modules.image_analysis.image_classifier import ChestPneumoniaClassifier
 from modules.text_analysis.clinical_text_analyzer import ClinicalTextAnalyzer
 from modules.image_analysis.yolo_detector import PneumoniaDetector
@@ -14,6 +15,12 @@ class MultimodalDiagnosisWorkflow:
         self.text_analyzer = ClinicalTextAnalyzer()
         self.detector = PneumoniaDetector()
         self._model_lock = Lock()
+        self.model_versions = {
+            "preprocessing": PREPROCESS_PROFILE,
+            "resnet18_sha256": get_file_hash(self.image_classifier.model_path, "sha256"),
+            "yolo_sha256": get_file_hash(self.detector.model_path, "sha256"),
+            "validation_status": "unverified",
+        }
         medical_log("本地影像与主诉分析已就绪", "info")
 
     def execute_workflow(self, image_path: str, patient_complaint: str) -> Dict[str, Any]:
@@ -38,7 +45,7 @@ class MultimodalDiagnosisWorkflow:
         rule_report = self.text_analyzer.analyze_symptoms(patient_complaint)
         
         return {
-            "metadata": {"status": "success", "evaluated_image": image_path},
+            "metadata": {"status": "success", "model_versions": self.model_versions},
             "image_ai_layer": {
                 "resnet18_pneumonia_probability": f"{resnet_score}%",
                 "heatmap_base64": heatmap_from_yolo  

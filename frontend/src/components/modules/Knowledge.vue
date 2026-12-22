@@ -205,7 +205,7 @@
                 :key="index"
                 class="result-item"
               >
-                <div class="similarity-score">相似度得分: {{ result.similarity.toFixed(4) }}</div>
+                <div class="similarity-score">关键词匹配数 {{ result.score }}</div>
                 <div class="content">{{ result.content }}</div>
               </div>
             </div>
@@ -469,7 +469,7 @@ export default {
         )
         
         if (response.data.code === 0) {
-          this.searchResults = response.data.results
+          this.searchResults = (response.data.pieces || []).filter(piece => piece.score > 0)
           if (this.searchResults.length === 0) {
             msgHandle('未找到相关知识片段')
           }

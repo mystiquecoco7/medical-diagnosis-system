@@ -6,6 +6,7 @@ from uuid import uuid4
 from fastapi import HTTPException
 
 from database import get_db
+from clinical_workflow import allow_cloud
 
 
 # Deep review has at most two sequential model request stages.
@@ -33,6 +34,9 @@ def claim_review(report_id, mode, doctor_id):
         ).fetchone()
         if not report or not report["analysis_details"]:
             raise HTTPException(404, "未找到可复核的报告")
+        analysis = json.loads(report["analysis_details"])
+        if not allow_cloud(conn, report_id, analysis.get("assigned_patient_id")):
+            raise HTTPException(403, "患者尚未授权本次云端处理或已撤回")
         result = conn.execute(
             "SELECT result_json FROM diagnosis_reviews WHERE report_id = ? AND mode = ?", (report_id, mode)
         ).fetchone()
@@ -61,7 +65,7 @@ def claim_review(report_id, mode, doctor_id):
 
     evidence = [
         {key: item[key] for key in ("id", "kind", "title", "value", "detail")}
-        for item in json.loads(report["analysis_details"])["evidence"]
+        for item in analysis["evidence"]
     ]
     return {"status": "running", "stage": stage}, (report_id, mode, attempt, evidence)
 

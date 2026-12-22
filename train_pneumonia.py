@@ -5,6 +5,7 @@ import torch.nn as nn
 import torch.optim as optim
 from torchvision import datasets, transforms, models
 from torch.utils.data import DataLoader
+from modules.image_analysis.image_processor import prepare_chest_image, PREPROCESS_PROFILE
 
 def train_model():
     # ==================== 1. 数据预处理与增强（优化版） ====================
@@ -12,22 +13,22 @@ def train_model():
     # 验证集：仅做尺寸调整和标准化，保证评估稳定性
     data_transforms = {
         'train': transforms.Compose([
-            transforms.Resize((224, 224)),
-            transforms.RandomHorizontalFlip(p=0.5),       # 随机水平翻转
+            transforms.Lambda(prepare_chest_image),
             transforms.RandomRotation(degrees=15),         # 随机旋转 ±15°
             transforms.ColorJitter(brightness=0.1, contrast=0.1), # 轻微色彩抖动
             transforms.ToTensor(),
             transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225])
         ]),
         'val': transforms.Compose([
-            transforms.Resize((224, 224)),
+            transforms.Lambda(prepare_chest_image),
             transforms.ToTensor(),
             transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225])
         ]),
     }
 
     # ==================== 2. 加载数据集 ====================
-    data_dir = './data/raw/'
+    data_dir = os.getenv("MMADS_DATA_DIR", "./data/raw/")
+    print(f"预处理配置: {PREPROCESS_PROFILE}")
     
     # 检查数据目录是否存在，避免运行时报错
     if not os.path.exists(data_dir):
@@ -37,6 +38,8 @@ def train_model():
         'train': datasets.ImageFolder(os.path.join(data_dir, 'train'), data_transforms['train']),
         'val': datasets.ImageFolder(os.path.join(data_dir, 'val'), data_transforms['val'])
     }
+    if any(dataset.class_to_idx != {"NORMAL": 0, "PNEUMONIA": 1} for dataset in image_datasets.values()):
+        raise ValueError("训练与验证集必须采用 NORMAL=0、PNEUMONIA=1 的分类映射")
     
     dataloaders = {
         'train': DataLoader(image_datasets['train'], batch_size=32, shuffle=True, num_workers=2),
@@ -140,7 +143,7 @@ def train_model():
     # ==================== 7. 加载最佳模型并保存至磁盘 ====================
     model.load_state_dict(best_model_wts)
     os.makedirs('./models', exist_ok=True)
-    model_path = './models/pneumonia_resnet18_best.pth'
+    model_path = os.getenv("MMADS_TRAIN_OUTPUT", "./models/pneumonia_resnet18_best.pth")
     torch.save(model.state_dict(), model_path)
 
     print("\n" + "="*50)

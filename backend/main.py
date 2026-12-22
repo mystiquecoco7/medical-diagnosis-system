@@ -6,7 +6,6 @@ import sqlite3
 from asyncio import sleep
 from collections.abc import AsyncIterable
 from urllib.parse import quote
-from binascii import Error as Base64Error
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -22,14 +21,16 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from fastapi.sse import EventSourceResponse
 from pydantic import BaseModel, Field
-from PIL import Image, UnidentifiedImageError
 import logging
 from logging.handlers import RotatingFileHandler
 from datetime import datetime
 from database import LEGACY_ADMIN_HASH, get_db, init_db, hash_password, verify_password
 from auth import bearer_token, create_session, current_admin, current_doctor, current_user, token_digest
 from review_jobs import claim_review, finish_review, get_review_job, review_job_state, update_job_stage
-from utils.image_reader import IMAGE_EXTENSIONS, describe_uploaded_image, open_supported_image
+from clinical_workflow import (router as clinical_router, audit, doctor_patient, owned_request,
+                               allow_cloud, publish_report, latest_publication, publication_metadata,
+                               publication_snapshot, profile_for, profile_needs_completion)
+from utils.image_reader import ImageValidationError, prepare_screening_image
 from utils.pdf_generator import build_screening_pdf
 
 # ===== 系统日志配置 =====
@@ -73,7 +74,6 @@ from modules.diagnosis_engine.workflow import MultimodalDiagnosisWorkflow
 import base64
 import uuid
 import json
-import threading
 
 # ===== 初始化 =====
 rule_analyzer = ClinicalTextAnalyzer()
@@ -81,6 +81,7 @@ llm_brain = MedicalAgentBrain()
 workflow = MultimodalDiagnosisWorkflow()
 
 app = FastAPI()
+app.include_router(clinical_router)
 
 app.add_middleware(
     CORSMiddleware,
@@ -96,12 +97,15 @@ async def startup():
 
 # ===== 定义请求模型 =====
 class DiagnosisTaskRequest(BaseModel):
-    language: str = "zh"
+    language: Literal["zh", "en"] = "zh"
     texts: List[str] = Field(default_factory=list)
     imageBase64: str = ""
     patient_name: str = ""
     patient_sex: str = ""
     patient_age: str = ""
+    patientId: str = ""
+    requestId: str = ""
+    confirmedChestXray: bool = False
 
 
 class RegistrationRequest(BaseModel):
@@ -110,6 +114,7 @@ class RegistrationRequest(BaseModel):
     consentAccepted: bool = False
     userContact: str = Field(default="", max_length=120)
     department: str = Field(default="", max_length=80)
+    role: Literal["doctor", "patient"]
 
 
 class EvidenceReviewRequest(BaseModel):
@@ -119,47 +124,21 @@ class EvidenceReviewRequest(BaseModel):
 
 
 # ===== 工具函数 =====
-MAX_IMAGE_BYTES = 12 * 1024 * 1024
-MAX_IMAGE_PIXELS = 16_000_000
 IMAGE_TEMP_ROOT = Path(__file__).resolve().parent / "data"
-
-
-class InvalidDiagnosisImage(ValueError):
-    """上传内容超限或不是受支持的图片。"""
-
-
-def save_base64_to_temp(base64_string: str, directory: str) -> str:
-    payload = base64_string.split(",", 1)[-1]
-    if len(payload) > ((MAX_IMAGE_BYTES + 2) // 3) * 4:
-        raise InvalidDiagnosisImage("图片不能超过 12 MiB")
-    try:
-        image_data = base64.b64decode(payload, validate=True)
-    except (Base64Error, ValueError) as exc:
-        raise InvalidDiagnosisImage("图片编码无效") from exc
-    if len(image_data) > MAX_IMAGE_BYTES:
-        raise InvalidDiagnosisImage("图片不能超过 12 MiB")
-    try:
-        with open_supported_image(image_data) as image:
-            extension = IMAGE_EXTENSIONS[image.format]
-            if image.width * image.height > MAX_IMAGE_PIXELS:
-                raise InvalidDiagnosisImage("图片像素总数不能超过 1600 万")
-            if min(image.size) < 128:
-                raise InvalidDiagnosisImage("图像过小，请使用宽高均不少于 128 像素的胸片")
-            image.verify()
-    except (UnidentifiedImageError, OSError, Image.DecompressionBombError, SyntaxError) as exc:
-        raise InvalidDiagnosisImage("无法读取图片，请选择有效的 JPG、PNG、WebP 或 BMP 文件") from exc
-    filepath = Path(directory) / f"upload{extension}"
-    filepath.write_bytes(image_data)
-    return str(filepath)
 
 
 # ==========================================
 # 用户相关接口
 # ==========================================
 
+@app.get("/api/registrationCapabilities")
+def registration_capabilities():
+    return {"code": 0, "roles": ["patient", "doctor"], "doctorRequiresApproval": True, "profileSetupRequired": True}
+
+
 @app.post("/api/register")
 def register(data: RegistrationRequest):
-    """注册课程演示用医生账号。"""
+    """患者可主动注册，医生权限需管理员核验后开通。"""
     user_name = data.userName.strip()
     contact = data.userContact.strip().lower()
     if len(user_name) < 2:
@@ -173,17 +152,18 @@ def register(data: RegistrationRequest):
 
     user_id = "user-" + uuid.uuid4().hex
     password = hash_password(data.userPassword)
+    assigned_role = "doctor_pending" if data.role == "doctor" else "patient"
     try:
         with closing(get_db()) as conn, conn:
             conn.execute('''
                 INSERT INTO users (user_id, user_name, password, user_type, role, user_sex,
                                    user_contact, user_avatar, department, created_at)
-                VALUES (?, ?, ?, 'doctor', 'doctor', '', ?, '/images/null_avatar.jpg', ?, ?)
-            ''', (user_id, user_name, password, contact, data.department.strip(), int(datetime.now().timestamp())))
+                VALUES (?, ?, ?, ?, ?, '', ?, '/images/null_avatar.jpg', ?, ?)
+            ''', (user_id, user_name, password, data.role, assigned_role, contact, data.department.strip(), int(datetime.now().timestamp())))
     except sqlite3.IntegrityError as exc:
         msg = "该联系方式已被使用" if "duplicate_contact" in str(exc) else "用户名已存在"
         return {"code": 1, "msg": msg}
-    return {"code": 0, "msg": "注册成功", "userId": user_id, "username": user_name}
+    return {"code": 0, "msg": "注册成功", "userId": user_id, "username": user_name, "role": assigned_role}
 
 @app.post("/api/loginVerification")
 def login_verification(data: dict):
@@ -222,6 +202,7 @@ def login_verification(data: dict):
         if len(user["password"]) == 32:
             conn.execute("UPDATE users SET password = ? WHERE user_id = ?", (hash_password(password), user["user_id"]))
         token = create_session(conn, user["user_id"])
+        needs_profile = profile_needs_completion(conn, user["user_id"], user["role"])
     
     return {
         "code": 0,
@@ -231,6 +212,7 @@ def login_verification(data: dict):
             "userId": user["user_id"],
             "role": user["role"],
             "userRole": user["role"],
+            "needsProfile": needs_profile,
             "username": user["user_name"]
         }
     }
@@ -248,6 +230,7 @@ async def get_user_info(data: dict, viewer=Depends(current_user)):
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM users WHERE user_id = ?", (user_id,))
         user = cursor.fetchone()
+        needs_profile = profile_needs_completion(conn, user_id, user['role']) if user and viewer['user_id'] == user_id else False
         conn.close()
         
         if not user:
@@ -263,6 +246,7 @@ async def get_user_info(data: dict, viewer=Depends(current_user)):
                 "userName": user["user_name"],
                 "userType": user["user_type"],
                 "role": user["role"],
+                "needsProfile": needs_profile,
                 "userSex": visible("user_sex", "user_sex_permission"),
                 "userSexPermission": user["user_sex_permission"],
                 "userAge": visible("user_age", "user_age_permission"),
@@ -342,7 +326,7 @@ async def modify_user_info(data: dict, viewer=Depends(current_user)):
         "userName", "userSex", "userSexPermission", "userAge", "userAgePermission",
         "userFrom", "userFromPermission", "userContact", "userContactPermission",
         "userDescription", "userImportantInfo", "userImportantInfoPermission",
-        "department", "userType"
+        "department"
     ]
     request_data = {}
     for key in fields:
@@ -370,8 +354,7 @@ async def modify_user_info(data: dict, viewer=Depends(current_user)):
             "userDescription": "user_description",
             "userImportantInfo": "user_important_info",
             "userImportantInfoPermission": "user_important_info_permission",
-            "department": "department",
-            "userType": "user_type"
+            "department": "department"
         }
 
         updates = []
@@ -620,6 +603,23 @@ def multimodal_diagnosis_submit_task(task: DiagnosisTaskRequest, viewer=Depends(
     
     conn = None
     try:
+        assigned_patient = task.patientId.strip() or None
+        request_id = task.requestId.strip() or None
+        patient_profile = None
+        with closing(get_db()) as lookup:
+            if request_id:
+                request_row = owned_request(lookup, request_id, user_id)
+                if request_row["state"] != "submitted":
+                    raise HTTPException(409, "该检查请求已处理或撤回")
+                if assigned_patient and assigned_patient != request_row["patient_id"]:
+                    raise HTTPException(409, "检查请求与患者编号不一致")
+                assigned_patient = request_row["patient_id"]
+            if assigned_patient:
+                patient_profile = doctor_patient(lookup, user_id, assigned_patient)
+                patient_name = patient_profile["full_name"]
+                patient_sex = patient_profile["sex"] or patient_sex
+                patient_age = patient_profile["age"] or patient_age
+
         doctor_name = "医生"
         doctor_hospital = "未填写"
         doctor_department = "未填写"
@@ -628,7 +628,9 @@ def multimodal_diagnosis_submit_task(task: DiagnosisTaskRequest, viewer=Depends(
         # 从数据库获取医生信息
         with closing(get_db()) as doctor_db:
             user = doctor_db.execute(
-                "SELECT user_name, user_from, user_contact, department FROM users WHERE user_id = ?",
+                """SELECT COALESCE(p.full_name,u.user_name) AS user_name, COALESCE(p.hospital,u.user_from) AS user_from,
+                   u.user_contact, COALESCE(p.department,u.department) AS department
+                   FROM users u LEFT JOIN doctor_profiles p ON p.doctor_id=u.user_id WHERE u.user_id=?""",
                 (user_id,),
             ).fetchone()
             if user:
@@ -649,13 +651,16 @@ def multimodal_diagnosis_submit_task(task: DiagnosisTaskRequest, viewer=Depends(
         pneumonia_detected = None
         yolo_status = "not_provided"
         yolo_boxes_count = 0
+        yolo_boxes = []
+        model_versions = {}
         
         if has_image:
             IMAGE_TEMP_ROOT.mkdir(parents=True, exist_ok=True)
             with TemporaryDirectory(prefix="diagnosis-", dir=IMAGE_TEMP_ROOT) as directory:
-                image_path = save_base64_to_temp(task.imageBase64.strip(), directory)
+                image_path, image_info, image_preview = prepare_screening_image(
+                    task.imageBase64.strip(), directory, task.confirmedChestXray
+                )
                 try:
-                    image_info, image_preview = describe_uploaded_image(image_path)
                     result = workflow.execute_workflow(image_path, input_text)
                     image_layer = result["image_ai_layer"]
                     reported_score = str(image_layer["resnet18_pneumonia_probability"])
@@ -672,6 +677,9 @@ def multimodal_diagnosis_submit_task(task: DiagnosisTaskRequest, viewer=Depends(
             yolo_layer = result.get("yolo_layer", {})
             yolo_status = yolo_layer.get("status", "unavailable")
             yolo_boxes_count = yolo_layer.get("boxes_count", 0) if yolo_status == "completed" else 0
+            yolo_boxes = yolo_layer.get("boxes", []) if yolo_status == "completed" else []
+            model_versions = result.get("metadata", {}).get("model_versions", {})
+            image_type = "胸部X光片（DICOM 转换）" if image_info["format"] == "DICOM" else "胸部X光片（医师核对）"
             pneumonia_detected = resnet_score_num >= 50.0 or yolo_boxes_count > 0
             if pneumonia_detected:
                 image_findings = "模型分数或定位结果达到当前筛查规则，需人工复核"
@@ -710,6 +718,15 @@ def multimodal_diagnosis_submit_task(task: DiagnosisTaskRequest, viewer=Depends(
             {"id": "I2", "kind": "image", "title": "YOLO · 定位结果",
              "value": lesion_location, "detail": "标注表示待复核区域；没有框也不能排除异常。"},
         ]
+        if image_info:
+            quality = image_info["quality"]
+            evidence.append({"id": "IQ", "kind": "image", "title": "技术质量检查",
+                             "value": "；".join(quality["warnings"]) or "未发现明显技术异常",
+                             "detail": "启发式检查，影像类型和临床可判读性仍须医师复核。"})
+            for index, box in enumerate(yolo_boxes[:20], start=3):
+                evidence.append({"id": f"I{index}", "kind": "image", "title": "定位模型区域",
+                                 "value": f"坐标 [{box['x1']}, {box['y1']}, {box['x2']}, {box['y2']}]",
+                                 "detail": f"检测模型置信分数 {box['confidence']:.3f}，单位为原始解码像素。"})
         mentions = vitals.get("symptom_mentions", [])
         if not mentions:
             evidence.append({"id": "T0", "kind": "text", "title": "主诉规则",
@@ -719,10 +736,21 @@ def multimodal_diagnosis_submit_task(task: DiagnosisTaskRequest, viewer=Depends(
             evidence.append({"id": f"T{index}", "kind": "text", "title": mention["term"],
                              "value": status, "detail": "由关键词规则提取，请复核原文。",
                              "span": [mention["start"], mention["end"]]})
-        warning = (
-            "整图模型达到提示阈值，但定位模型没有标出可疑区域，请分别复核两种证据。"
-            if has_image and resnet_score_num >= 50 and yolo_status == "completed" and not yolo_boxes_count else ""
-        )
+        for evidence_id, title, value in (
+            ("V1", "体温记录", vitals.get("body_temperature")),
+            ("V2", "持续时间", vitals.get("duration")),
+        ):
+            if value and value not in ("未知", "未提及"):
+                evidence.append({"id": evidence_id, "kind": "text", "title": title, "value": value,
+                                 "detail": "由主诉规则提取，需与测量或临床记录核对。"})
+        warnings = []
+        if has_image and yolo_status == "completed" and (resnet_score_num >= 50) != bool(yolo_boxes_count):
+            warnings.append("整图分类和定位模型提示不一致，请分别复核两种证据。")
+        if has_image and yolo_status != "completed":
+            warnings.append("定位模型未提供有效结果。")
+        if image_info and image_info["quality"]["warnings"]:
+            warnings.extend(image_info["quality"]["warnings"])
+        warning = " ".join(warnings)
 
         severity_map = {"HIGH": "高", "MEDIUM": "中", "LOW": "低", "UNKNOWN": "未评估"}
         if severity not in severity_map:
@@ -837,12 +865,22 @@ def multimodal_diagnosis_submit_task(task: DiagnosisTaskRequest, viewer=Depends(
         analysis = {
             "evidence": evidence, "evidence_warning": warning,
             "elapsed_ms": round((perf_counter() - started) * 1000),
+            "assigned_patient_id": assigned_patient, "request_id": request_id,
+            "vitals": vitals, "yolo_boxes": yolo_boxes, "model_versions": model_versions,
+            "patient_profile": patient_profile,
         }
         cursor.execute("UPDATE diagnosis_reports SET draft_content = ?, analysis_details = ? WHERE report_id = ?",
                        (medrec_content, json.dumps({
                            **analysis, "doctor_profile": doctor_profile,
                            "image_info": image_info, "image_preview": image_preview,
                        }, ensure_ascii=False), task_id))
+        if request_id:
+            updated = conn.execute("""UPDATE screening_requests SET state='draft',report_id=?,image_payload='',updated_at=?
+                WHERE request_id=? AND doctor_id=? AND state='submitted'""", (task_id, created_at, request_id, user_id))
+            if not updated.rowcount:
+                raise HTTPException(409, "检查请求状态已改变，请重新打开")
+        cloud_authorized = allow_cloud(conn, task_id, assigned_patient)
+        audit(conn, user_id, "screening_draft_created", task_id)
 
         conn.commit()
 
@@ -865,7 +903,7 @@ def multimodal_diagnosis_submit_task(task: DiagnosisTaskRequest, viewer=Depends(
                 "image_status": image_status,
                 "yolo_status": yolo_status,
                 **analysis,
-                "cloud_available": bool(llm_brain.api_key),
+                "cloud_available": bool(llm_brain.api_key and cloud_authorized),
                 "detail": [
                     {"label": "检测到症状", "value": extracted_symptoms_str or "无"},
                     {"label": "风险等级", "value": severity_display},
@@ -894,14 +932,18 @@ def multimodal_diagnosis_submit_task(task: DiagnosisTaskRequest, viewer=Depends(
                     "reasoning": reasoning,
                     "advice_list": advice_list,
                     "image_info": image_info,
+                    "model_versions": model_versions,
+                    "assigned_patient_id": assigned_patient,
                     "image_preview": image_preview,
                     "heatmap_image": heatmap_base64
                 }
             }
         }
         
-    except InvalidDiagnosisImage as exc:
+    except ImageValidationError as exc:
         return {"code": 1, "msg": str(exc), "taskId": task_id, "image_status": "invalid", "data": None}
+    except HTTPException:
+        raise
     except Exception:
         logging.exception("生成筛查报告失败 [%s]", task_id)
         return {
@@ -955,8 +997,10 @@ def load_diagnosis_report(report_id, doctor_id):
                 "SELECT * FROM diagnosis_review_jobs WHERE report_id = ? AND status != 'completed'", (report_id,)
             )
         }
+        publication = latest_publication(conn, report_id)
+        analysis = json.loads(report["analysis_details"] or "{}")
+        cloud_authorized = allow_cloud(conn, report_id, analysis.get("assigned_patient_id"))
 
-    analysis = json.loads(report["analysis_details"] or "{}")
     try:
         advice = json.loads(report["advice"] or "[]")
     except ValueError:
@@ -978,6 +1022,8 @@ def load_diagnosis_report(report_id, doctor_id):
             "advice_list": advice_list,
             "image_info": analysis.get("image_info"),
             "image_preview": analysis.get("image_preview", ""),
+            "model_versions": analysis.get("model_versions", {}),
+            "assigned_patient_id": analysis.get("assigned_patient_id"),
         },
         "evidence": analysis.get("evidence", []),
         "evidence_warning": analysis.get("evidence_warning", ""),
@@ -991,6 +1037,9 @@ def load_diagnosis_report(report_id, doctor_id):
         } if report["medrec_id"] else None,
         "reviews": reviews,
         "review_jobs": jobs,
+        "assigned_patient_id": analysis.get("assigned_patient_id"),
+        "cloud_authorized": cloud_authorized,
+        "publication": publication_metadata(publication) if publication else None,
     }
 
 
@@ -1034,13 +1083,19 @@ def get_diagnosis_report_evidence(data: dict, viewer=Depends(current_doctor)):
         "reportId": report_id,
         "heatmap_image": snapshot["report_data"]["heatmap_image"],
         "symptoms_text": snapshot["report_data"]["symptoms_text"],
-        "cloud_available": bool(llm_brain.api_key and snapshot["review_available"]),
+        "cloud_available": bool(llm_brain.api_key and snapshot["review_available"] and snapshot["cloud_authorized"]),
         "review": snapshot["reviews"].get("deep") or snapshot["reviews"].get("quick"),
     }}
 
 
 def execute_evidence_review(report_id, mode, attempt, evidence):
     try:
+        with closing(get_db()) as conn:
+            report = conn.execute("SELECT analysis_details FROM diagnosis_reports WHERE report_id=?", (report_id,)).fetchone()
+            if not report or not allow_cloud(conn, report_id, json.loads(report["analysis_details"]).get("assigned_patient_id")):
+                result = {"status": "unavailable", "results": [], "elapsed_ms": 0, "calls": 0}
+                finish_review(report_id, mode, attempt, result)
+                return {**result, "cached": False}
         result = llm_brain.review_evidence(
             evidence, mode, progress=lambda stage: update_job_stage(report_id, mode, attempt, stage),
         )
@@ -1054,6 +1109,9 @@ def execute_evidence_review(report_id, mode, attempt, evidence):
 def begin_evidence_review(task, viewer):
     if not task.consentAccepted:
         raise HTTPException(422, "请确认允许发送本地结构化证据")
+    snapshot = load_diagnosis_report(task.reportId, viewer["user_id"])
+    if not snapshot["cloud_authorized"]:
+        raise HTTPException(403, "患者尚未授权本次云端处理或已撤回")
     return claim_review(task.reportId, task.mode, viewer["user_id"])
 
 
@@ -1099,41 +1157,14 @@ async def stream_diagnosis_review(
 
 @app.post("/api/associateDiagnosisReport")
 def associate_diagnosis_report(data: dict, viewer=Depends(current_doctor)):
-    report_id, patient_id = data.get("reportId"), data.get("patientId")
-    if not isinstance(report_id, str) or not isinstance(patient_id, str) or not patient_id.strip():
-        raise HTTPException(422, "请选择报告并输入患者账号编号")
-    patient_id = patient_id.strip()
-    medrec_id = f"MR-{report_id}"
+    report_id = data.get("reportId")
     doctor_id = viewer["user_id"]
+    snapshot = load_diagnosis_report(report_id, doctor_id)
+    if not snapshot["can_associate"]:
+        raise HTTPException(409, "存档报告不能发布")
     with closing(get_db()) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
-        report = conn.execute(
-            "SELECT draft_content, final_diagnosis, patient_name FROM diagnosis_reports WHERE report_id = ? AND user_id = ?",
-            (report_id, doctor_id),
-        ).fetchone()
-        if not report or not report["draft_content"]:
-            raise HTTPException(404, "未找到可关联的报告草稿")
-        patient = conn.execute(
-            "SELECT user_id, user_name FROM users WHERE user_id = ? AND role = 'patient' AND status = 0",
-            (patient_id,),
-        ).fetchone()
-        if not patient:
-            raise HTTPException(404, "未找到可用的患者账号")
-        if report["patient_name"] not in ("", "待填写") and report["patient_name"].strip() != patient["user_name"]:
-            raise HTTPException(409, "报告姓名与患者账号不一致，请先核对报告")
-        existing = conn.execute("SELECT patient_id FROM medical_records WHERE medrec_id = ?", (medrec_id,)).fetchone()
-        if existing:
-            if existing["patient_id"] != patient_id:
-                raise HTTPException(409, "报告已关联其他病历，请先复核")
-            return {"code": 0, "medrecId": medrec_id, "msg": "报告已关联"}
-        now = int(datetime.now().timestamp())
-        # 保留报告草稿的原始录入信息，病历归属以经确认的患者编号为准。
-        conn.execute('''
-            INSERT INTO medical_records
-                (medrec_id, patient_id, doctor_id, medrec_abstract, medrec_state, medrec_content, created_at, updated_at)
-            VALUES (?, ?, ?, ?, '0', ?, ?, ?)
-        ''', (medrec_id, patient_id, doctor_id, report["final_diagnosis"], report["draft_content"], now, now))
-    return {"code": 0, "medrecId": medrec_id, "msg": "病历关联成功"}
+        return publish_report(conn, snapshot, data, doctor_id)
 
 
 @app.post("/api/searchKnownPatients")
@@ -1144,15 +1175,16 @@ def search_known_patients(data: dict, viewer=Depends(current_doctor)):
     query = query.strip()
     with closing(get_db()) as conn:
         patients = conn.execute("""
-            SELECT p.user_id AS patient_id, p.user_name AS patient_name
-            FROM medical_records AS m
-            JOIN users AS p ON p.user_id = m.patient_id
-            WHERE m.doctor_id = ? AND p.role = 'patient' AND p.status = 0
-                AND (instr(lower(p.user_name), lower(?)) > 0 OR instr(lower(p.user_id), lower(?)) > 0)
-            GROUP BY p.user_id, p.user_name
-            ORDER BY MAX(m.updated_at) DESC, p.user_id LIMIT 8
-        """, (viewer["user_id"], query, query)).fetchall()
-    return {"code": 0, "data": [dict(patient) for patient in patients]}
+            SELECT p.user_id AS patient_id, COALESCE(f.full_name, p.user_name) AS patient_name
+            FROM users p LEFT JOIN patient_profiles f ON f.patient_id=p.user_id
+            WHERE p.role='patient' AND p.status=0
+              AND (EXISTS (SELECT 1 FROM medical_records m WHERE m.doctor_id=? AND m.patient_id=p.user_id)
+                   OR EXISTS (SELECT 1 FROM screening_requests r WHERE r.doctor_id=? AND r.patient_id=p.user_id AND r.state<>'cancelled'))
+              AND (instr(lower(COALESCE(f.full_name,p.user_name)), lower(?))>0 OR instr(lower(p.user_id), lower(?))>0)
+            ORDER BY patient_name LIMIT 8
+        """, (viewer["user_id"], viewer["user_id"], query, query)).fetchall()
+        result = [dict(patient) | profile_for(conn, patient["patient_id"]) for patient in patients]
+    return {"code": 0, "data": result}
 
 
 @app.post("/api/multimodalDiagnosisGetStatus", deprecated=True)
@@ -1170,85 +1202,16 @@ async def multimodal_diagnosis_get_status(data: dict):
 # LLM 大模型推理接口（异步任务模式）
 # ==========================================
 
-# 内存中的任务存储：task_id -> {"status": 0|1, "result": str, "error": str}
-_llm_task_store: dict[str, dict] = {}
+@app.post("/api/llmInferenceSubmitTask", deprecated=True)
+async def llm_inference_submit_task(data: dict, _viewer=Depends(current_doctor)):
+    """旧通用会诊已迁移至患者授权的证据复核工作台。"""
+    raise HTTPException(410, "通用会诊接口已停用，请使用筛查报告的授权云端复核")
 
 
-def _run_llm_task(task_id: str, system_prompt: str, user_prompt: str):
-    """在后台线程运行 LLM 推理，完成后更新任务状态"""
-    try:
-        result = llm_brain._call_llm(system_prompt, user_prompt)
-        _llm_task_store[task_id] = {
-            "status": 0, "result": result, "error": "" if result.strip() else "云端服务未返回内容"
-        }
-        logging.info(f"🤖 LLM 任务 {task_id} 完成")
-    except Exception as e:
-        _llm_task_store[task_id] = {"status": 0, "result": "", "error": str(e)}
-        logging.error(f"❌ LLM 任务 {task_id} 失败: {str(e)}")
-
-
-@app.post("/api/llmInferenceSubmitTask")
-async def llm_inference_submit_task(data: dict):
-    """提交大模型推理任务（异步执行，立即返回任务ID）"""
-    context = data.get("context", [])
-    prompt = data.get("prompt", "")
-
-    if not prompt.strip():
-        return {"code": 1, "msg": "推理内容不能为空"}
-    if not llm_brain.api_key:
-        return {"code": 1, "msg": "未配置云端模型"}
-
-    # 构建完整的 system + user prompt
-    system_prompt = (
-        "你是一位资深的全科临床医学专家，精通诊断学和治疗学。"
-        "请根据用户提供的信息，给出专业、详细、有建设性的分析和建议。"
-        "请使用中文回答，格式清晰，分点列出。"
-    )
-
-    # 如果有历史上下文，合并到 user prompt 中
-    user_prompt = prompt
-    if context and isinstance(context, list) and len(context) > 0:
-        context_text = "\n".join(
-            [f"{c.get('role', '')}: {c.get('content', '')}" for c in context if isinstance(c, dict)]
-        )
-        if context_text.strip():
-            user_prompt = f"【历史对话】\n{context_text}\n\n【当前问题】\n{prompt}"
-
-    task_id = f"LLM-{datetime.now().strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:6]}"
-    _llm_task_store[task_id] = {"status": 1, "result": "", "error": ""}
-
-    # 启动后台线程执行 LLM 调用
-    thread = threading.Thread(target=_run_llm_task, args=(task_id, system_prompt, user_prompt), daemon=True)
-    thread.start()
-
-    logging.info(f"🚀 LLM 推理任务已提交: {task_id}")
-    return {"code": 0, "msg": "任务已提交", "taskId": task_id}
-
-
-@app.post("/api/llmInferenceGetStatus")
-async def llm_inference_get_status(data: dict):
-    """查询大模型推理任务状态"""
-    task_id = data.get("taskId", "")
-
-    if not task_id:
-        return {"code": 1, "msg": "任务ID不能为空"}
-
-    task = _llm_task_store.get(task_id)
-    if not task:
-        return {"code": 1, "msg": "任务不存在"}
-
-    if task["status"] == 0:
-        # 任务完成
-        if task["error"]:
-            return {"code": 1, "msg": f"推理失败: {task['error']}", "taskStatus": 0}
-        return {
-            "code": 0,
-            "taskStatus": 0,
-            "taskResult": task["result"]
-        }
-    else:
-        # 任务仍在处理中
-        return {"code": 0, "taskStatus": 1, "taskResult": "AI正在思考中..."}
+@app.post("/api/llmInferenceGetStatus", deprecated=True)
+async def llm_inference_get_status(data: dict, _viewer=Depends(current_doctor)):
+    """旧通用会诊状态已停用。"""
+    raise HTTPException(410, "通用会诊接口已停用")
 
 
 # ==========================================
@@ -1257,57 +1220,12 @@ async def llm_inference_get_status(data: dict):
 
 @app.post("/api/aiDiagnosis", deprecated=True)
 async def ai_diagnosis(data: dict, _viewer=Depends(current_doctor)):
-    """AI 智能诊断 - 基于病历内容进行深度分析"""
-    content = data.get("content", "")
-    if not content.strip():
-        return {"code": 1, "msg": "病历内容不能为空"}
-    if not llm_brain.api_key:
-        return {"code": 1, "msg": "未配置云端模型"}
-
-    system_prompt = (
-        "你是一位资深的全科临床医学专家，擅长综合分析各类病历资料。"
-        "请你深度挖掘病历信息，从医学专业角度和逻辑方面展开论述辅助分析病情，"
-        "充分阐述理由并给出详细的治疗建议。请使用中文回答，格式清晰，分点列出。"
-    )
-    try:
-        result = llm_brain._call_llm(system_prompt, content)
-        if not result or not result.strip():
-            logging.warning("AI诊断: LLM 返回空结果（可能被限流或服务繁忙）")
-            return {"code": 1, "msg": "AI 服务当前繁忙（被限流），请稍后重试"}
-        return {"code": 0, "result": result}
-    except Exception as e:
-        logging.error(f"AI诊断失败: {e}")
-        return {"code": 1, "msg": f"AI诊断失败: {str(e)}"}
+    raise HTTPException(410, "请通过筛查报告的结构化证据复核功能提交云端请求")
 
 
 @app.post("/api/drugRecommendation", deprecated=True)
 async def drug_recommendation(data: dict, _viewer=Depends(current_doctor)):
-    """AI 药物推荐 - 基于病历内容推荐药物和治疗方案"""
-    content = data.get("content", "")
-    if not content.strip():
-        return {"code": 1, "msg": "病历内容不能为空"}
-    if not llm_brain.api_key:
-        return {"code": 1, "msg": "未配置云端模型"}
-
-    system_prompt = (
-        "你是一位资深的临床药学专家，擅长根据病情制定药物治疗方案。"
-        "请根据病历内容，从药理学专业角度给出详细的推荐药物清单和治疗建议。"
-        "请严格按照以下格式回答：\n"
-        "1. 主要推荐药物（列出药物名称、用法用量、注意事项）\n"
-        "2. 辅助治疗药物\n"
-        "3. 治疗方案总结\n"
-        "4. 用药警示（禁忌症、不良反应等）\n"
-        "请使用中文回答。"
-    )
-    try:
-        result = llm_brain._call_llm(system_prompt, content)
-        if not result or not result.strip():
-            logging.warning("药物推荐: LLM 返回空结果（可能被限流或服务繁忙）")
-            return {"code": 1, "msg": "AI 服务当前繁忙（被限流），请稍后重试"}
-        return {"code": 0, "result": result}
-    except Exception as e:
-        logging.error(f"药物推荐失败: {e}")
-        return {"code": 1, "msg": f"药物推荐失败: {str(e)}"}
+    raise HTTPException(410, "用药建议由医师复核后填写并发布")
 
 
 # ==========================================
@@ -1423,11 +1341,31 @@ async def send_email(data: dict, viewer=Depends(current_user)):
         return {"code": 1, "msg": f"邮件发送异常：{str(e)}"}
 
 @app.post("/api/exportReportPDF")
-def export_report_pdf(data: dict, viewer=Depends(current_doctor)):
+def export_report_pdf(data: dict, viewer=Depends(current_user)):
     report_id = data.get("reportId", "")
-    snapshot = load_diagnosis_report(report_id, viewer["user_id"])
+    version = data.get("version")
+    if viewer["role"] not in ("doctor", "patient"):
+        raise HTTPException(403, "无报告访问权限")
+    with closing(get_db()) as conn:
+        if version is not None:
+            publication = conn.execute("SELECT * FROM diagnosis_publications WHERE report_id=? AND version=?", (report_id, version)).fetchone()
+            if not publication:
+                raise HTTPException(404, "报告版本不存在")
+        else:
+            publication = latest_publication(conn, report_id)
+        if publication:
+            owner = "patient_id" if viewer["role"] == "patient" else "doctor_id"
+            if publication[owner] != viewer["user_id"]:
+                raise HTTPException(404, "报告不存在")
+            snapshot = publication_snapshot(publication)
+            audit(conn, viewer["user_id"], "published_report_export", f"{report_id}:v{publication['version']}")
+            conn.commit()
+        elif viewer["role"] == "doctor":
+            snapshot = load_diagnosis_report(report_id, viewer["user_id"])
+        else:
+            raise HTTPException(404, "尚无正式发布的报告")
     return Response(
-        build_screening_pdf(snapshot),
+        build_screening_pdf(snapshot, patient_only=viewer["role"] == "patient"),
         media_type="application/pdf",
         headers={
             "Content-Disposition": f"attachment; filename*=UTF-8''{quote(f'report_{report_id}.pdf', safe='')}",
@@ -1444,6 +1382,8 @@ def export_report_pdf(data: dict, viewer=Depends(current_doctor)):
 async def get_medical_records(data: dict, viewer=Depends(current_user)):
     """获取当前用户的病历列表"""
     user_id = viewer["user_id"]
+    if viewer["role"] not in ("doctor", "patient"):
+        raise HTTPException(403, "无病历访问权限")
     if not user_id:
         return {"code": 1, "msg": "未登录"}
 
@@ -1457,7 +1397,7 @@ async def get_medical_records(data: dict, viewer=Depends(current_user)):
         conn.close()
         return {"code": 1, "msg": "用户不存在"}
 
-    if user["role"] == "doctor" or user["role"] == "admin":
+    if user["role"] == "doctor":
         cursor.execute(
             "SELECT mr.*, "
             "COALESCE(p.user_name, mr.patient_id) as patient_name, "
@@ -1476,7 +1416,9 @@ async def get_medical_records(data: dict, viewer=Depends(current_user)):
             "FROM medical_records mr "
             "LEFT JOIN users p ON mr.patient_id = p.user_id "
             "LEFT JOIN users d ON mr.doctor_id = d.user_id "
-            "WHERE mr.patient_id = ? ORDER BY mr.updated_at DESC",
+            "WHERE mr.patient_id = ? AND (mr.medrec_id NOT LIKE 'MR-RPT-%' OR EXISTS "
+            "(SELECT 1 FROM diagnosis_publications p WHERE 'MR-' || p.report_id=mr.medrec_id AND p.patient_id=mr.patient_id)) "
+            "ORDER BY mr.updated_at DESC",
             (user_id,)
         )
 
@@ -1503,6 +1445,8 @@ async def get_medical_records(data: dict, viewer=Depends(current_user)):
 @app.post("/api/getMedicalRecord")
 async def get_medical_record(data: dict, viewer=Depends(current_user)):
     """获取单个病历详情"""
+    if viewer["role"] not in ("doctor", "patient"):
+        raise HTTPException(403, "无病历访问权限")
     medrec_id = data.get("medrecId", "")
     if not medrec_id:
         return {"code": 1, "msg": "病历ID不能为空"}
@@ -1520,6 +1464,9 @@ async def get_medical_record(data: dict, viewer=Depends(current_user)):
         (medrec_id, viewer["user_id"], viewer["user_id"])
     )
     record = cursor.fetchone()
+    if record and viewer["role"] == "patient" and medrec_id.startswith("MR-RPT-"):
+        if not cursor.execute("SELECT 1 FROM diagnosis_publications WHERE 'MR-' || report_id=? AND patient_id=? LIMIT 1", (medrec_id, viewer["user_id"])).fetchone():
+            record = None
     conn.close()
 
     if not record:
@@ -1563,10 +1510,11 @@ async def create_medical_record(data: dict, viewer=Depends(current_doctor)):
 
     conn = get_db()
     cursor = conn.cursor()
-    cursor.execute("SELECT 1 FROM users WHERE user_id = ? AND role = 'patient' AND status = 0", (patient_id,))
-    if not cursor.fetchone():
+    try:
+        doctor_patient(conn, user_id, patient_id)
+    except HTTPException:
         conn.close()
-        return {"code": 1, "msg": "未找到可用的患者账号"}
+        raise
     cursor.execute('''
         INSERT INTO medical_records (medrec_id, patient_id, doctor_id, medrec_abstract, medrec_state, medrec_content, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -1591,6 +1539,9 @@ async def update_medical_record(data: dict, viewer=Depends(current_doctor)):
 
     conn = get_db()
     cursor = conn.cursor()
+    if cursor.execute("SELECT 1 FROM diagnosis_publications WHERE ('MR-' || report_id)=? AND doctor_id=? LIMIT 1", (medrec_id, user_id)).fetchone():
+        conn.close()
+        raise HTTPException(409, "已发布报告需通过新的复核版本修改")
     medrec_abstract = data.get("medrecAbstract", "")
     medrec_state = str(data.get("medrecState", "0"))
     medrec_content = data.get("medrecContent", "")
@@ -1635,6 +1586,9 @@ async def delete_medical_record(data: dict, viewer=Depends(current_doctor)):
     if not user or (user["role"] != "admin" and record["doctor_id"] != user_id):
         conn.close()
         return {"code": 1, "msg": "无权限删除此病历"}
+    if cursor.execute("SELECT 1 FROM diagnosis_publications WHERE ('MR-' || report_id)=? LIMIT 1", (medrec_id,)).fetchone():
+        conn.close()
+        raise HTTPException(409, "已发布病历须保留版本记录，不能直接删除")
 
     cursor.execute("DELETE FROM medical_records WHERE medrec_id = ?", (medrec_id,))
     conn.commit()
@@ -2248,8 +2202,7 @@ async def admin_approve_profile_change(data: dict, admin=Depends(current_admin))
         "userDescription": "user_description",
         "userImportantInfo": "user_important_info",
         "userImportantInfoPermission": "user_important_info_permission",
-        "department": "department",
-        "userType": "user_type"
+        "department": "department"
     }
 
     updates = []

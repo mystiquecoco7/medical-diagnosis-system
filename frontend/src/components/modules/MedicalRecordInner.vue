@@ -67,25 +67,18 @@
         </div>
 
         <!-- AI 辅助工具 -->
-        <div class="mri-ai-card">
+        <div v-if="userRole === 'doctor'" class="mri-ai-card">
           <div class="ai-card-header">
             <span class="info-card-icon">🤖</span>
             <h3>AI 辅助分析</h3>
           </div>
-          <p class="ai-desc">基于 MMADS-3B-Chat 大模型，针对病历提供深度分析和用药建议</p>
+          <p class="ai-desc">通过证据工作台核对本地分析，并在患者授权后进行云端复核。</p>
           <div class="ai-buttons">
-            <button class="ai-btn diagnosis" @click="mri_aiAncillaryAnalysisDiagnosis()">
+            <button class="ai-btn diagnosis" @click="$router.push({name: 'MultimodalDiagnosis', query: medicalRecord.medrecId.startsWith('MR-RPT-') ? {report: medicalRecord.medrecId.slice(3)} : {}})">
               <span class="ai-btn-icon">🧠</span>
               <div class="ai-btn-text">
-                <strong>智能诊断</strong>
-                <small>深度分析病情与治疗建议</small>
-              </div>
-            </button>
-            <button class="ai-btn medication" @click="mri_aiAncillaryAnalysisRecommendations()">
-              <span class="ai-btn-icon">💊</span>
-              <div class="ai-btn-text">
-                <strong>药物推荐</strong>
-                <small>推荐药物清单及用药方案</small>
+                <strong>打开筛查证据</strong>
+                <small>复核并发布医师报告</small>
               </div>
             </button>
           </div>
@@ -166,6 +159,7 @@ export default {
       medicalRecord: null,
       hasPermission: true,
       userType: 0,
+      userRole: '',
       userId: null,
       canEdit: false,
       showEditModal: false,
@@ -193,7 +187,8 @@ export default {
           const raw = userRes.data.userInfo.userType
           const num = parseInt(raw)
           this.userType = isNaN(num) ? (raw || 0) : num
-          this.canEdit = (this.userType === 1 || userRes.data.userInfo.role === 'admin')
+          this.userRole = userRes.data.userInfo.role
+          this.canEdit = this.userRole === 'doctor'
           await this.loadMedicalRecord()
         } else { errHandle('获取用户信息失败：' + userRes.data.msg); this.loading = false }
       } catch (error) { errHandle('加载用户信息时出错：' + error.message); this.loading = false }
@@ -203,7 +198,7 @@ export default {
         const medrecId = this.$route.query.medrecId
         if (!medrecId) { errHandle('病历ID无效'); this.goBack(); return }
         const res = await getMedicalRecord(medrecId)
-        if (res.data.code === 0) { this.medicalRecord = res.data.medicalRecord; this.hasPermission = true }
+        if (res.data.code === 0) { this.medicalRecord = res.data.medicalRecord; this.hasPermission = true; this.canEdit = this.userRole === 'doctor' && !this.medicalRecord.medrecId.startsWith('MR-RPT-') }
         else if (res.data.code === 2) { this.hasPermission = false }
         else { errHandle('获取病历详情失败：' + res.data.msg) }
       } catch (error) { errHandle('加载病历详情时出错：' + error.message) }

@@ -4,11 +4,12 @@ import { useRouter } from 'vue-router';
 import { register } from '@/api/api';
 
 const router = useRouter();
-const form = reactive({ userName: '', userContact: '', department: '', userPassword: '', confirmation: '', consentAccepted: false });
+const form = reactive({ userName: '', userContact: '', department: '', userPassword: '', confirmation: '', consentAccepted: false, role: 'patient' });
 const submitting = ref(false);
 const noticeVisible = ref(false);
 const error = ref('');
 const registeredName = ref('');
+const registeredRole = ref('');
 
 async function submit() {
   if (submitting.value || registeredName.value) return;
@@ -26,18 +27,24 @@ async function submit() {
   try {
     const { data } = await register({
       userName, userContact, department: form.department.trim(),
-      userPassword: form.userPassword, consentAccepted: form.consentAccepted,
+      userPassword: form.userPassword, consentAccepted: form.consentAccepted, role: form.role,
     });
     if (data.code !== 0) {
       error.value = data.msg || '注册未成功，请重试。';
       return;
     }
+    const expectedRole = form.role === 'patient' ? 'patient' : 'doctor_pending';
+    if (data.role !== expectedRole) {
+      error.value = '后端返回的身份与所选身份不一致，请联系管理员核对该账号。';
+      return;
+    }
     registeredName.value = data.username;
+    registeredRole.value = data.role;
     form.userPassword = '';
     form.confirmation = '';
   } catch (err) {
     const detail = err.response?.data?.detail;
-    error.value = typeof detail === 'string' ? detail : '注册未成功，请检查表单或确认后端服务已启动。';
+    error.value = typeof detail === 'string' ? detail : (err.message?.includes('当前后端版本') ? err.message : '注册未成功，请检查表单或确认后端服务已启动。');
   } finally {
     submitting.value = false;
   }
@@ -49,22 +56,30 @@ async function submit() {
     <section class="registration-panel" aria-labelledby="registration-title">
       <img class="brand" src="/images/mkty_cn_light.svg" alt="MMADS 智慧医疗系统" />
       <h1 id="registration-title">注册演示账号</h1>
-      <p class="subtitle">创建医生演示账号。请勿录入真实病例或个人敏感信息。</p>
+      <p class="subtitle">患者可直接注册；医生账号需管理员核验资质。当前为演示版本，请使用合成资料。</p>
 
       <div v-if="registeredName" class="registration-result" role="status">
         <h2>注册成功</h2>
         <p>请使用用户名 <strong>{{ registeredName }}</strong> 登录。</p>
+        <p v-if="registeredRole === 'patient'">账号身份：患者。登录后进入「我的检查」。</p>
+        <p v-if="registeredRole === 'doctor_pending'">医师账号等待管理员核验，核验前无法发起筛查。</p>
         <button type="button" class="primary" @click="router.push({ name: 'Login', query: { username: registeredName } })">去登录</button>
       </div>
       <form v-else novalidate @submit.prevent="submit">
         <div class="registration-fields">
+          <label for="register-role">申请身份
+            <select id="register-role" v-model="form.role">
+              <option value="patient">患者</option>
+              <option value="doctor">医生（需审核）</option>
+            </select>
+          </label>
           <label for="register-username">用户名
             <input id="register-username" v-model="form.userName" autocomplete="username" maxlength="60" required />
           </label>
           <label for="register-contact">联系方式 <small>选填，可用于登录</small>
             <input id="register-contact" v-model="form.userContact" autocomplete="off" placeholder="邮箱或电话" maxlength="120" />
           </label>
-          <label for="register-department">科室 <small>选填</small>
+          <label v-if="form.role === 'doctor'" for="register-department">科室 <small>选填</small>
             <input id="register-department" v-model="form.department" maxlength="80" />
           </label>
           <div class="password-fields">
@@ -106,7 +121,7 @@ h2 { font-size: 1.25rem; margin: 0; }
 .registration-fields { display: grid; gap: .9rem; }
 .registration-fields label { display: grid; gap: .35rem; min-width: 0; font-weight: 600; }
 .registration-fields small { font-weight: normal; color: #4f6470; }
-.registration-fields input { box-sizing: border-box; width: 100%; padding: .65rem .75rem; border: 1px solid #adbec6; border-radius: .4rem; font: inherit; font-weight: normal; }
+.registration-fields input, .registration-fields select { box-sizing: border-box; width: 100%; padding: .65rem .75rem; border: 1px solid #adbec6; border-radius: .4rem; font: inherit; font-weight: normal; }
 .password-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; }
 .consent { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; margin: 1rem 0; }
 .link-button { border: 0; padding: 0; color: #116475; background: none; text-decoration: underline; cursor: pointer; }

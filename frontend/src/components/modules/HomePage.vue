@@ -46,18 +46,18 @@ export default
       this.hp_userId = getCookie('userId');
     
       if (!this.hp_userId) {
-          this.hp_userName = '医生';
+          this.hp_userName = '';
           return;
       }
       
       getUserInfo(this.hp_userId).then((res) => {
           if (res.data && res.data.userInfo) {
-              this.hp_userName = res.data.userInfo.userName || '医生';
+              this.hp_userName = res.data.userInfo.userName || '';
           } else {
-              this.hp_userName = '医生';
+              this.hp_userName = '';
           }
       }).catch(() => {
-          this.hp_userName = '医生';
+          this.hp_userName = '';
       });
       getImportantList().then((res) => {
           if (res.data.code == 0) {

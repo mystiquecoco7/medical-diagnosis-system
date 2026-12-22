@@ -19,6 +19,8 @@ const props = defineProps({
 });
 const emit = defineEmits(['review', 'view-review', 'reconnect']);
 const overlay = ref(false);
+const brightness = ref(100);
+const contrast = ref(100);
 const consent = ref(false);
 const selected = ref('');
 const cards = ref(null);
@@ -63,7 +65,12 @@ async function highlight(id) {
           <strong>影像预览</strong>
           <label v-if="heatmap && image"><input v-model="overlay" type="checkbox" /> 显示 YOLO 区域图</label>
         </div>
-        <img v-if="displayImage || heatmap" :src="displayImage || heatmap" :alt="overlay || !image ? 'YOLO 待复核区域图' : '本次上传的原始影像'" />
+        <img v-if="displayImage || heatmap" :src="displayImage || heatmap" :style="{filter: `brightness(${brightness}%) contrast(${contrast}%)`}" :alt="overlay || !image ? 'YOLO 待复核区域图' : '本次上传的原始影像'" />
+        <div v-if="displayImage || heatmap" class="image-controls" style="flex-wrap: wrap; gap: .5rem">
+          <label>预览亮度 <input v-model.number="brightness" type="range" min="50" max="150" /></label>
+          <label>预览对比度 <input v-model.number="contrast" type="range" min="50" max="150" /></label>
+          <button type="button" @click="brightness = contrast = 100">复位</button>
+        </div>
         <p v-else class="empty">本次没有可显示的影像</p>
         <small v-if="imageInfo" :title="imageInfo.sha256">已读取 {{ imageInfo.format }} · {{ imageInfo.width }} × {{ imageInfo.height }} · 文件指纹 {{ imageInfo.sha256.slice(0, 12) }}</small>
         <small v-if="image">上传的影像预览 · 胸片筛查模型</small>
@@ -83,7 +90,7 @@ async function highlight(id) {
     </figure>
     <section class="cloud-panel" aria-label="可选云端复核">
       <h3>云端复核</h3>
-      <p v-if="!cloudAvailable" class="notice">{{ evidence.length ? '云端未配置，可离线查看及导出。' : '存档报告可查看和导出。' }}</p>
+      <p v-if="!cloudAvailable" class="notice">{{ evidence.length ? '云端未配置或本次未获授权，可离线查看及导出。' : '存档报告可查看和导出。' }}</p>
       <template v-else>
         <label class="consent"><input v-model="consent" type="checkbox" /> 允许发送模型分数、定位状态和提取的关键词，不发送原图、姓名或原始主诉。</label>
         <div class="review-actions">

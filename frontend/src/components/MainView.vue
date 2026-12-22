@@ -33,8 +33,9 @@ export default
     computed:
     {
       userType_mv_text(){
-        if (this.userRole_mv === 'admin') return 'admin';
+        if (this.userRole_mv === 'admin') return '管理员';
         if (this.userRole_mv === 'patient') return '患者';
+        if (this.userRole_mv === 'doctor_pending') return '医师资质待审核';
         return this.userRole_mv === 'doctor' ? '医生' : '';
       },
       isAdmin_mv(){
@@ -49,10 +50,8 @@ export default
         mainViewLoad()
         {
             const userId = getCookie('userId');
-            console.log('MainView userId:', userId);
             
             getUserAvatar(userId).then((res) => {
-                console.log('MainView userId:', userId);
                 this.userAvatar_mv = res.data.userAvatar || '/images/null_avatar.jpg';
             }).catch(() => {
                 this.userAvatar_mv = '/images/null_avatar.jpg';
@@ -60,18 +59,22 @@ export default
             
             getUserInfo(userId).then((res) => {
                 if (res.data && res.data.userInfo) {
-                    this.userName_mv = res.data.userInfo.userName || '医生';
-                    this.userType_mv = res.data.userInfo.userType || 1;
-                    this.userRole_mv = res.data.userInfo.role || 'doctor';
+                    this.userName_mv = res.data.userInfo.userName || '';
+                    this.userType_mv = res.data.userInfo.userType || '';
+                    this.userRole_mv = res.data.userInfo.role || '';
+                    setCookie('role', this.userRole_mv);
+                    const route = this.$route;
+                    if (res.data.userInfo.needsProfile && route?.name !== 'AccountSetup') {
+                        this.$router.replace({name: 'AccountSetup'});
+                    } else if (route?.meta.roles && !route.meta.roles.includes(this.userRole_mv)) {
+                        const destination = {admin: 'AdminPanel', patient: 'ClinicalWorkspace', doctor: 'ClinicalWorkspace'}[this.userRole_mv] || 'PersonalPage';
+                        this.$router.replace({name: destination});
+                    }
                 } else {
-                    this.userName_mv = '医生';
-                    this.userType_mv = 1;
-                    this.userRole_mv = 'doctor';
+                    this.userRole_mv = '';
                 }
             }).catch(() => {
-                this.userName_mv = '医生';
-                this.userType_mv = 1;
-                this.userRole_mv = 'doctor';
+                this.userRole_mv = '';
             });
         }
     },
@@ -90,23 +93,31 @@ export default
             <el-icon><HomeFilled /></el-icon>
             我的主页
           </div>
-          <div class="MainView-MenuItem" @click="() => this.$router.push('/main/MultimodalDiagnosis')">
+          <div v-if="['patient', 'doctor', 'doctor_pending'].includes(userRole_mv)" class="MainView-MenuItem" @click="$router.push({name:'AccountSetup'})">
+            <el-icon><Setting /></el-icon>
+            完善资料
+          </div>
+          <div v-if="userRole_mv === 'doctor'" class="MainView-MenuItem" @click="() => this.$router.push('/main/MultimodalDiagnosis')">
             <el-icon><Guide /></el-icon>
             机器辅诊
           </div>
-          <div class="MainView-MenuItem" @click="() => this.$router.push('/main/Forum')">
+          <div v-if="userRole_mv === 'doctor' || userRole_mv === 'patient'" class="MainView-MenuItem" @click="() => this.$router.push('/main/ClinicalWorkspace')">
+            <el-icon><Guide /></el-icon>
+            {{ userRole_mv === 'doctor' ? '检查工作台' : '我的检查' }}
+          </div>
+          <div v-if="userRole_mv === 'doctor' || isAdmin_mv" class="MainView-MenuItem" @click="() => this.$router.push('/main/Forum')">
             <el-icon><ChatDotSquare /></el-icon>
             诊疗论坛
           </div>
-          <div class="MainView-MenuItem" @click="() => this.$router.push('/main/MedicalRecordOverview')">
+          <div v-if="userRole_mv === 'doctor' || userRole_mv === 'patient'" class="MainView-MenuItem" @click="() => this.$router.push('/main/MedicalRecordOverview')">
             <el-icon><Management /></el-icon>
             病历管理
           </div>
-          <div class="MainView-MenuItem" @click="() => this.$router.push('/main/ImportantList')">
+          <div v-if="userRole_mv === 'doctor'" class="MainView-MenuItem" @click="() => this.$router.push('/main/ImportantList')">
             <el-icon><Flag /></el-icon>
             诊疗事项
           </div>
-          <div class="MainView-MenuItem" @click="() => this.$router.push('/main/KnowledgeOverview')">
+          <div v-if="userRole_mv === 'doctor' || isAdmin_mv" class="MainView-MenuItem" @click="() => this.$router.push('/main/KnowledgeOverview')">
             <el-icon><FolderOpened /></el-icon>
             知识中心
           </div>

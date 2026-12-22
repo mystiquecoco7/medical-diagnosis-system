@@ -1,6 +1,23 @@
 # modules/image_analysis/image_processor.py
 import cv2
 import numpy as np
+import os
+from PIL import Image
+
+PREPROCESS_PROFILE = os.getenv("MMADS_PREPROCESS_PROFILE", "clahe_gray_v1")
+if PREPROCESS_PROFILE not in {"clahe_gray_v1", "rgb_resize_v1"}:
+    raise ValueError("Unsupported MMADS_PREPROCESS_PROFILE")
+
+
+def prepare_chest_image(image):
+    """Identical deterministic preprocessing for training, evaluation and inference."""
+    rgb = image.convert("RGB")
+    if PREPROCESS_PROFILE == "rgb_resize_v1":
+        return rgb.resize((224, 224), Image.Resampling.BILINEAR)
+    gray = cv2.cvtColor(np.asarray(rgb), cv2.COLOR_RGB2GRAY)
+    enhanced = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(gray)
+    resized = cv2.resize(enhanced, (224, 224))
+    return Image.fromarray(resized).convert("RGB")
 
 class MedicalImageProcessor:
     """医学图像预处理层 - 专攻胸部X光片特征增强"""
@@ -9,23 +26,7 @@ class MedicalImageProcessor:
     @staticmethod
     def preprocess_chest_xray(image_path: str) -> np.ndarray:
         """
-        读取图片并进行有限自适应直方图均衡化 (CLAHE)
+        读取图片并执行当前训练/评估共用的预处理配置。
         """
-        # 1. 以灰度模式读取胸片
-        img = cv2.imread(image_path, cv2.IMREAD_GRAYSCALE)
-        if img is None:
-            raise FileNotFoundError(f"无法读取图片文件: {image_path}")
-        
-        # 2. 应用 CLAHE
-        clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
-        enhanced_img = clahe.apply(img)
-        
-        # 3. 缩放到 224x224
-        resized_img = cv2.resize(enhanced_img, (224, 224))
-        
-        # 4. 转 BGR
-        bgr_img = cv2.cvtColor(resized_img, cv2.COLOR_GRAY2BGR)
-        
-        # 5. 归一化
-        normalized_img = bgr_img.astype(np.float32) / 255.0
-        return normalized_img
+        with Image.open(image_path) as image:
+            return np.asarray(prepare_chest_image(image), dtype=np.float32) / 255.0

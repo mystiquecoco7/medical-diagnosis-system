@@ -1,6 +1,6 @@
 <!-- 管理员审核面板 -->
 <script>
-import { getCookie, adminGetUsers, adminBanUser, adminGetPendingPosts,
+import { getCookie, adminGetUsers, adminBanUser, adminGetPendingPosts, clinicalPost, clinicalGet,
   adminApprovePost, adminRejectPost, adminDeletePostPermanently, adminGetAllPosts,
   adminGetPendingProfileChanges, adminApproveProfileChange, adminRejectProfileChange,
   adminGetAllForums, adminDeleteForum, adminGetSystemLog,
@@ -79,6 +79,23 @@ export default {
         }
       } catch (e) {
         errHandle(`${actionText}失败`);
+      }
+    },
+    async approveDoctor(user) {
+      let profile;
+      try {
+        const response = await clinicalGet('admin/doctor-profile/' + encodeURIComponent(user.userId));
+        profile = response.data.data;
+      } catch (error) { errHandle(error.response?.data?.detail || '无法读取医生资料'); return; }
+      try {
+        await this.$confirm(`姓名：${profile.full_name}\n医院：${profile.hospital}\n科室：${profile.department}\n职称：${profile.professional_title}\n执业证书编号：${profile.license_number}\n请核验实际资质后确认。`, '开通医师权限', {customClass: 'doctor-approval-dialog', confirmButtonText: '确认已核验'});
+      } catch { return; }
+      try {
+        await clinicalPost('admin/approve-doctor', {userId: user.userId, verified: true, profileUpdatedAt: profile.updated_at});
+        successHandle('医生权限已批准，账号重新登录后可使用');
+        this.loadUsers();
+      } catch (error) {
+        errHandle(error.response?.data?.detail || '批准失败');
       }
     },
     searchUsers() {
@@ -358,9 +375,11 @@ export default {
             <el-table :data="userList" border stripe style="width: 100%;" max-height="55vh">
               <el-table-column prop="userId" label="用户ID" width="120" />
               <el-table-column prop="userName" label="用户名" width="100" />
-              <el-table-column prop="role" label="角色" width="80">
+              <el-table-column prop="role" label="角色" width="115">
                 <template #default="scope">
                   <el-tag v-if="scope.row.role === 'doctor'" type="success">医生</el-tag>
+                  <el-tag v-else-if="scope.row.role === 'doctor_pending'" type="warning">医生待审核</el-tag>
+                  <el-tag v-else-if="scope.row.role === 'patient'">患者</el-tag>
                   <el-tag v-else>用户</el-tag>
                 </template>
               </el-table-column>
@@ -376,8 +395,9 @@ export default {
                   </el-tag>
                 </template>
               </el-table-column>
-              <el-table-column label="操作" width="180" fixed="right">
+              <el-table-column label="操作" width="205" fixed="right">
                 <template #default="scope">
+                  <el-button v-if="scope.row.role === 'doctor_pending' && scope.row.status === 0" size="small" type="primary" @click="approveDoctor(scope.row)">查看资质并审核</el-button>
                   <el-button
                     v-if="scope.row.status === 0"
                     type="danger"

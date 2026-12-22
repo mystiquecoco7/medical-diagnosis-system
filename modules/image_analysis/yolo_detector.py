@@ -18,6 +18,7 @@ class PneumoniaDetector:
             project_root = os.path.dirname(os.path.dirname(current_dir))
             model_path = os.path.join(project_root, "models", "best.pt")
 
+        self.model_path = model_path
         self.model = None
         self.is_ready = False
         try:

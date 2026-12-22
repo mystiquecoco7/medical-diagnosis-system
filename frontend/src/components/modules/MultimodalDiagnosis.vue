@@ -1,38 +1,46 @@
 <script>
-import { Star, Opportunity, Promotion, Document, Setting } from "@element-plus/icons-vue";
+import { Star, Opportunity, Promotion, Document, Setting, Upload, Camera } from "@element-plus/icons-vue";
 import 'element-plus/dist/index.css';
-import "@/assets/css/file_input.css";
-import "@/assets/css/colorful_div.css";
-import { getUserInfo, getCookie, multimodalDiagnosisSubmitTask, exportReportPDF, getDiagnosisReports, getDiagnosisReportEvidence, associateDiagnosisReport, searchKnownPatients, queueDiagnosisReview, followDiagnosisReview } from '@/api/api';
+import { getUserInfo, getCookie, multimodalDiagnosisSubmitTask, exportReportPDF, getDiagnosisReports, getDiagnosisReportEvidence, associateDiagnosisReport, searchKnownPatients, queueDiagnosisReview, followDiagnosisReview, clinicalGet, clinicalPost } from '@/api/api';
 import { errHandle, successHandle } from  "@/utils/tools";
 import EvidenceWorkbench from './EvidenceWorkbench.vue';
+import ChestImageCamera from './ChestImageCamera.vue';
 
 export default
 {
     name:'MultimodalDiagnosis',
-    compilerOptions: 
-    {
-      isCustomElement: tag => tag === 'nobr'
-    },
     components:
     {
       EvidenceWorkbench,
+      ChestImageCamera,
       "Star":Star,
       "Opportunity":Opportunity,
       "Promotion":Promotion,
       "Document":Document,
-      "Setting":Setting
+      "Setting":Setting,
+      Upload,
+      Camera
     },
     data()
     {
       return{
         md_userId:'',
-        md_userType:-1,  
-        md_userTypeText:'',  
+        md_userRole: '',
         md_input:'',
         md_resultFormVisible:false,
         md_img_base64String:'',
-        md_el_avatar_01_src:'/images/null_avatar.jpg',
+        imageName: '',
+        imageReadId: 0,
+        cameraVisible: false,
+        imageQuality: null,
+        imageQualityError: '',
+        imagePreview: '',
+        chestConfirmed: false,
+        requestId: '',
+        requestProcessed: false,
+        selectedPatientId: '',
+        patientLookup: '',
+        patientHistory: '',
         md_text_language:'zh',
         text_table: [],  
         md_analyzing: false,
@@ -66,6 +74,9 @@ export default
         linkPatientId: '',
         linkConfirmed: false,
         linkSaving: false,
+        doctorConclusion: '',
+        doctorAdvice: '',
+        publication: null,
         linkedRecord: null,
         canAssociate: false,
         
@@ -109,18 +120,16 @@ export default
         this.md_userId = getCookie('userId');
         
         getUserInfo(this.md_userId).then((res) => {
-            this.md_userType = res.data.userInfo.userType;
-            if (this.md_userType == 0) this.md_userTypeText = '管理员';
-            else if (this.md_userType == 1) this.md_userTypeText = '医生';
-            else this.md_userTypeText = '医生';
-            
-            this.md_doctor_name = res.data.userInfo.userName || '医生';
-            this.md_doctor_hospital = res.data.userInfo.userFrom || '';
-            this.md_doctor_phone = res.data.userInfo.userContact || '';
-            this.md_doctor_department = res.data.userInfo.userDescription || '';
+            const info = res.data?.userInfo;
+            if (!info || res.data.code !== 0) return;
+            // role is the server's permission field; userType is the editable profile type.
+            this.md_userRole = info.role || '';
+            this.md_doctor_name = info.userName || '';
+            this.md_doctor_hospital = info.userFrom || '';
+            this.md_doctor_phone = info.userContact || '';
+            this.md_doctor_department = info.department || '';
         }).catch(() => {
-            this.md_userType = 1;
-            this.md_userTypeText = '医生';
+            this.md_userRole = '';
         });
     },
     
@@ -129,44 +138,149 @@ export default
     },
     
     addRow() {
-        if (this.md_input == '') return;
-        this.text_table.push({text: this.md_input});
+        const text = this.md_input.trim();
+        if (!text) return;
+        this.text_table.push({text});
         this.md_input = '';
     },
     
+    openFilePicker() {
+        this.$refs.md_imgShow?.click();
+    },
+
     handleFileChange() {
         const picker = this.$refs.md_imgShow;
-        const file = picker.files[0];
-        this.imageReading = false;
-        this.md_img_base64String = '';
-        this.md_el_avatar_01_src = '/images/null_avatar.jpg';
-        if (!file) return;
+        const file = picker.files?.[0];
+        picker.value = '';
+        if (file) this.readSelectedImage(file);
+    },
+
+    useCameraImage(file) {
+        this.cameraVisible = false;
+        this.readSelectedImage(file);
+    },
+
+    readSelectedImage(file) {
         if (file.size > 12 * 1024 * 1024) {
-            picker.value = '';
             this.$message.warning('图片不能超过 12 MiB');
             return;
         }
+        const readId = ++this.imageReadId;
         const reader = new FileReader();
         this.imageReading = true;
-        reader.onload = () => {
-            if (picker.files[0] !== file) return;
+        reader.onload = async () => {
+            if (readId !== this.imageReadId) return;
             this.md_img_base64String = reader.result;
-            this.md_el_avatar_01_src = reader.result;
-            this.imageReading = false;
+            this.imageName = file.name;
+            this.chestConfirmed = false;
+            await this.checkSelectedImage(readId);
         };
         reader.onerror = () => {
-            if (picker.files[0] !== file) return;
+            if (readId !== this.imageReadId) return;
             this.imageReading = false;
-            picker.value = '';
             this.$message.error('图片读取失败，请重新选择');
         };
         reader.readAsDataURL(file);
     },
+
+    clearSelectedImage() {
+        ++this.imageReadId;
+        this.imageReading = false;
+        this.imageName = '';
+        this.md_img_base64String = '';
+        this.imageQuality = null;
+        this.imagePreview = '';
+        this.imageQualityError = '';
+        this.chestConfirmed = false;
+    },
+
+    async checkSelectedImage(readId) {
+        this.imageReading = true;
+        this.imageQuality = null;
+        this.imageQualityError = '';
+        this.imagePreview = '';
+        try {
+            const {data} = await clinicalPost('check-image', {imageBase64: this.md_img_base64String});
+            if (readId !== this.imageReadId) return;
+            this.imageQuality = data.data;
+            this.imagePreview = data.data.preview || '';
+        } catch (error) {
+            if (readId !== this.imageReadId) return;
+            this.imageQualityError = error.response?.data?.detail || '无法完成影像质量检查，请重试';
+        } finally {
+            if (readId === this.imageReadId) this.imageReading = false;
+        }
+    },
+
+    async lookupPatients(query, callback) {
+        if (query.trim().length < 2) return callback([]);
+        try {
+            const {data} = await searchKnownPatients(query);
+            callback(data.data.map(patient => ({...patient, value: patient.patient_name})));
+        } catch { callback([]); }
+    },
+
+    selectPatient(patient) {
+        this.selectedPatientId = patient.patient_id;
+        this.patientLookup = patient.patient_name || patient.full_name;
+        this.md_patient_name = patient.full_name || patient.patient_name;
+        this.md_patient_sex = patient.sex || '';
+        this.md_patient_age = patient.age || '';
+        this.patientHistory = patient.history || '';
+    },
+
+    clearPatientSelection(value) {
+        if (this.selectedPatientId && value !== this.md_patient_name) {
+            this.selectedPatientId = '';
+            this.md_patient_name = '';
+            this.md_patient_sex = '';
+            this.md_patient_age = '';
+            this.patientHistory = '';
+        }
+    },
+
+    resetIntake() {
+        this.requestId = '';
+        this.requestProcessed = false;
+        this.clearPatientSelection('');
+        this.patientLookup = '';
+        this.md_input = '';
+        this.text_table = [];
+        this.clearSelectedImage();
+    },
+
+    async loadClinicalRequest(id) {
+        try {
+            const {data} = await clinicalGet('requests/' + encodeURIComponent(id));
+            const entry = data.data;
+            this.requestId = entry.request_id;
+            this.requestProcessed = false;
+            this.selectPatient(entry.patient);
+            this.text_table = entry.complaint ? [{text: entry.complaint}] : [];
+            this.md_img_base64String = entry.imageBase64 || '';
+            this.chestConfirmed = false;
+            if (this.md_img_base64String) {
+                this.imageName = '患者提交的影像';
+                await this.checkSelectedImage(++this.imageReadId);
+            }
+        } catch (error) {
+            this.$message.error(error.response?.data?.detail || '无法加载检查请求');
+        }
+    },
     
     getResult() {
-        if (this.md_analyzing || this.imageReading || this.pendingMode) return;
+        if (this.md_analyzing || this.imageReading || this.pendingMode || this.requestProcessed) return;
+        if (this.md_userRole !== 'doctor') {
+            this.$message.warning('胸片筛查由已审核医师完成');
+            return;
+        }
+        this.addRow();
         if (this.text_table.length === 0 && !this.md_img_base64String) {
             this.$message.warning('请填写主诉或上传胸片');
+            return;
+        }
+        if (this.md_img_base64String && (!this.chestConfirmed || !this.imageQuality || this.imageQualityError)) {
+            this.$message.warning('请先完成影像检查并确认当前胸片');
             return;
         }
         
@@ -179,7 +293,10 @@ export default
             imageBase64: this.md_img_base64String,
             patient_name: this.md_patient_name || '待填写',
             patient_sex: this.md_patient_sex || '待填写',
-            patient_age: this.md_patient_age || '待填写'
+            patient_age: this.md_patient_age || '待填写',
+            patientId: this.selectedPatientId,
+            requestId: this.requestId,
+            confirmedChestXray: this.chestConfirmed,
         };
         
         multimodalDiagnosisSubmitTask(requestData).then((res) => {
@@ -205,10 +322,14 @@ export default
             if (data.report_data) {
                 this.md_reportData = data.report_data;
                 this.evidenceReport = data.report_data;
-                this.linkPatientId = '';
+                this.linkPatientId = data.assigned_patient_id || '';
                 this.linkConfirmed = false;
+                this.doctorConclusion = '';
+                this.doctorAdvice = '';
+                this.publication = null;
                 this.linkedRecord = null;
                 this.canAssociate = true;
+                this.requestProcessed = !!this.requestId;
             }
             
             // 显示弹窗
@@ -322,8 +443,11 @@ export default
             this.stopReviewStream();
             this.evidenceReport = snapshot.report_data;
             this.md_reportData = snapshot.report_data;
-            this.linkPatientId = '';
+            this.publication = snapshot.publication || null;
+            this.linkPatientId = snapshot.publication?.patient_id || snapshot.assigned_patient_id || '';
             this.linkConfirmed = false;
+            this.doctorConclusion = snapshot.publication?.conclusion || '';
+            this.doctorAdvice = snapshot.publication?.advice || '';
             this.linkedRecord = snapshot.linked_record;
             this.canAssociate = snapshot.can_associate;
             this.submittedImage = snapshot.report_data.image_preview || '';
@@ -370,12 +494,18 @@ export default
         }
     },
     async linkReport() {
-        if (!this.linkPatientId.trim() || !this.linkConfirmed || this.linkSaving) return;
+        if (!this.linkPatientId.trim() || !this.linkConfirmed || !this.doctorConclusion.trim() || this.linkSaving) return;
         this.linkSaving = true;
         try {
-            const {data} = await associateDiagnosisReport(this.md_reportData.report_id, this.linkPatientId.trim());
+            const {data} = await associateDiagnosisReport(this.md_reportData.report_id, this.linkPatientId.trim(), {
+                confirmed: true, conclusion: this.doctorConclusion.trim(), advice: this.doctorAdvice.trim(),
+                expectedVersion: this.publication?.version || 0,
+            });
             if (data.code !== 0) throw new Error(data.msg);
             this.linkedRecord = {medrec_id: data.medrecId};
+            this.publication = {version: data.version, patient_id: this.linkPatientId,
+                conclusion: this.doctorConclusion.trim(), advice: this.doctorAdvice.trim()};
+            this.linkConfirmed = false;
             this.$message.success(data.msg);
         } catch (err) {
             this.$message.error(err.response?.data?.detail || err.message || '关联失败');
@@ -386,8 +516,11 @@ export default
 },  
 mounted() {
     this.md_pageLoad();
+    if (this.$route?.query?.request) this.loadClinicalRequest(this.$route.query.request);
+    if (this.$route?.query?.report) this.openHistoricalEvidence(this.$route.query.report);
 },
 beforeUnmount() {
+    ++this.imageReadId;
     this.stopReviewStream();
 }
     
@@ -402,12 +535,12 @@ beforeUnmount() {
         <el-header id="MultimodalDiagnosis-elHeader">
           <div id="MultimodalDiagnosis-elHeader-title01">
             <div id="MultimodalDiagnosis-elHeader-title03">
-              <nobr>智能多模态辅助诊疗系统</nobr>
+              <span class="header-nowrap">智能多模态辅助诊疗系统</span>
             </div>
             <div id="MultimodalDiagnosis-elHeader-title02">
-              <nobr>基于双向视觉文本对齐的辅助诊疗工作流</nobr><br>
+              <span class="header-nowrap">基于双向视觉文本对齐的辅助诊疗工作流</span><br>
               <span id="MultimodalDiagnosis-elHeader-title04">
-                <nobr>Multimodal Intelligent Auxiliary Diagnosis Based on Deep Learning</nobr>
+                <span class="header-nowrap">Multimodal Intelligent Auxiliary Diagnosis Based on Deep Learning</span>
               </span>
             </div>
           </div>
@@ -419,21 +552,18 @@ beforeUnmount() {
                 <div id="MultimodalDiagnosis-Label01">
                   <div style="padding-bottom: 0.2rem;">
                     <el-icon><Star /></el-icon>
-                    使用方法：请选择胸部 X 光片（JPG、PNG、WebP 或 BMP）。
-                    可补充主诉，系统将展示影像分析及症状规则匹配结果，供人工复核。
-                    <b>注意，概率值大不代表对应描述一定正确，仅代表该描述与其他描述相比之下相对正确的概率。</b>
+                    上传胸部 X 光片（JPG、PNG、WebP、BMP 或受支持的 DICOM），也可拍摄已有胸片并填写主诉。
                   </div>
                   <div style="padding-bottom: 0.3rem;">
                     <el-icon><Star /></el-icon>
-                    可以补充中文主诉，系统将提取匹配词供复核。
+                    中文主诉可提取症状匹配词，影像模型分数和定位结果均为筛查线索。
                   </div>
-                  <div style="padding-bottom: 0.3rem;" v-if="md_userType == 1">
+                  <div class="usage-role">
                     <el-icon><Star /></el-icon>
-                    您的身份为<b>医师</b>，可结合您的专业知识使用此功能，结果由AI推断，仅供参考。
-                  </div>
-                  <div style="padding-bottom: 0.3rem;" v-else>
-                    <el-icon><Star /></el-icon>
-                    您的身份为<b>{{ md_userTypeText }}</b>，建议您在专业医师的指导下使用该功能。其结果由AI推断，仅供参考。
+                    <span v-if="md_userRole === 'doctor'">当前身份：<b>医师</b>。请结合临床信息核对筛查结果，辅助分析仅供专业复核。</span>
+                    <span v-else-if="md_userRole === 'admin'">当前身份：<b>管理员</b>。医疗筛查由医师负责，请通过管理面板管理系统。</span>
+                    <span v-else-if="md_userRole === 'patient'">当前身份：<b>患者</b>。胸片筛查由医师完成，您可在病历模块查看已关联的结果。</span>
+                    <span v-else>当前账号尚未具备医师权限，请完成资质审核后使用。</span>
                   </div>
                 </div>
               </el-card>
@@ -467,23 +597,35 @@ beforeUnmount() {
                 
 
 
-                <div style="display: flex; gap: 15px; flex-wrap: wrap; margin-bottom: 10px; padding: 8px 12px; background: white; border-radius: 8px;">
-        <div>
-            <label style="font-size: 13px; font-weight: bold;">患者姓名</label>
-            <el-input v-model="md_patient_name" placeholder="请输入姓名" style="width: 110px;" size="small" />
-        </div>
-        <div>
-            <label style="font-size: 13px; font-weight: bold;">性别</label>
-            <el-select v-model="md_patient_sex" placeholder="请选择" style="width: 80px;" size="small">
-                <el-option label="男" value="男" />
-                <el-option label="女" value="女" />
-            </el-select>
-        </div>
-        <div>
-            <label style="font-size: 13px; font-weight: bold;">年龄</label>
-            <el-input v-model="md_patient_age" placeholder="请输入年龄" style="width: 70px;" size="small" />
-        </div>
-    </div>
+                <div class="patient-info" aria-label="患者基本信息">
+                  <div class="patient-lookup">
+                    <label>已授权患者</label>
+                    <el-autocomplete v-model="patientLookup" placeholder="搜索姓名或编号，也可先创建未关联草稿"
+                      :fetch-suggestions="lookupPatients" :trigger-on-focus="false" clearable :disabled="!!requestId"
+                      @select="selectPatient" @input="clearPatientSelection" @clear="clearPatientSelection('')" />
+                    <small v-if="requestId">已载入患者提交的检查请求</small>
+                    <el-button v-if="requestProcessed" link type="primary" @click="resetIntake">开始新检查</el-button>
+                    <small v-if="patientHistory">患者档案：{{ patientHistory }}</small>
+                  </div>
+                  <div class="patient-field patient-field-name">
+                    <label for="screening-patient-name">患者姓名</label>
+                    <el-input id="screening-patient-name" v-model="md_patient_name"
+                      class="patient-field-control" placeholder="请输入患者姓名" size="large" :disabled="!!selectedPatientId" />
+                  </div>
+                  <div class="patient-field">
+                    <label for="screening-patient-sex">性别</label>
+                    <el-select id="screening-patient-sex" v-model="md_patient_sex"
+                      class="patient-field-control" placeholder="请选择" size="large" aria-label="性别">
+                      <el-option label="男" value="男" />
+                      <el-option label="女" value="女" />
+                    </el-select>
+                  </div>
+                  <div class="patient-field">
+                    <label for="screening-patient-age">年龄</label>
+                    <el-input id="screening-patient-age" v-model="md_patient_age"
+                      class="patient-field-control" placeholder="请输入年龄" size="large" />
+                  </div>
+                </div>
 
                 <div style="color: darkblue; font-weight: bold; display: flex; align-items: center;">  
                   <el-icon><Setting /></el-icon><span>待分析诊断内容设置</span>
@@ -493,7 +635,7 @@ beforeUnmount() {
                     添加待分析的诊断内容
                   </div>
                   <div style="width: 100%;">
-                    <el-input v-model="md_input" placeholder="请您输入" style="width: 60%;" />&nbsp;
+                    <el-input v-model="md_input" placeholder="请输入主诉" style="width: 60%;" @keyup.enter="addRow()" />&nbsp;
                     <el-button type="primary" @click="addRow()">添加</el-button>
                   </div>
                 </div>
@@ -506,26 +648,43 @@ beforeUnmount() {
                     </el-radio-group>
                   </div>
                 </div>
-                <div style="display: flex;">
-                  <div style="margin-left: 1rem;">
-                    <div style="font-family: HPHS; margin: 0.5rem;">
-                      请选择胸部 X 光片
+                <div class="image-source-section">
+                  <div class="image-source-controls">
+                    <div class="image-source-heading">胸片来源</div>
+                    <input type="file" id="imgSelect" ref="md_imgShow" hidden
+                      accept=".jpg,.jpeg,.png,.webp,.bmp,.dcm,.dicom" aria-label="上传胸片" @change="handleFileChange" />
+                    <div class="image-source-actions">
+                      <el-button type="primary" plain :disabled="md_analyzing || md_userRole === 'patient'" @click="openFilePicker">
+                        <el-icon><Upload /></el-icon>选择文件
+                      </el-button>
+                      <el-button plain :disabled="md_analyzing || imageReading || md_userRole === 'patient'" @click="cameraVisible = true">
+                        <el-icon><Camera /></el-icon>摄像头拍摄
+                      </el-button>
                     </div>
-                    <div style="width: 100%;">
-                      <input type="file" class="file-input" id="imgSelect" @change="handleFileChange()" ref="md_imgShow" aria-label="上传胸片" accept=".jpg,.jpeg,.png,.webp,.bmp" />
-                      <div style="margin-top: 2rem; text-align: center;">
-                        <div style="width: 100%;" class="colorful-div">
-                          <el-button type="primary" size="large" :loading="md_analyzing" :disabled="imageReading || !!pendingMode" @click="getResult()" style="width: 100%;">
-                            <el-icon><Promotion /></el-icon>&nbsp;
-                            <b>一键分析</b>
-                          </el-button>
-                        </div>
-                      </div>
+                    <div class="image-source-meta" aria-live="polite">
+                      <span v-if="imageReading">正在读取图片…</span>
+                      <template v-else-if="imageName">
+                        <span :title="imageName">{{ imageName }}</span>
+                        <el-button link type="primary" :disabled="md_analyzing" @click="clearSelectedImage">移除</el-button>
+                      </template>
+                      <span v-else>普通图片或未压缩 CR/DX DICOM，最大 12 MiB</span>
                     </div>
+                    <div v-if="imageQualityError" class="image-quality error" role="alert">{{ imageQualityError }}</div>
+                    <div v-if="imageQuality" class="image-quality">
+                      <strong>{{ imageQuality.format }} · {{ imageQuality.width }}×{{ imageQuality.height }}</strong>
+                      <p v-if="imageQuality.quality.warnings.length">技术质量提示：{{ imageQuality.quality.warnings.join('；') }}</p>
+                      <p v-else>技术指标未发现明显异常，仍需人工核对。</p>
+                      <el-checkbox v-model="chestConfirmed">已核对胸片类型、清晰度和患者归属</el-checkbox>
+                    </div>
+                    <el-button class="image-analyze-button" type="primary" size="large" :loading="md_analyzing"
+                      :disabled="imageReading || requestProcessed || !!pendingMode || md_userRole !== 'doctor' || (!!md_img_base64String && (!imageQuality || !chestConfirmed))" @click="getResult">
+                      <el-icon><Promotion /></el-icon>一键分析
+                    </el-button>
                   </div>
-                  <div style="margin-left: 3rem; display: flex; align-items: center;">
-                    <el-image :src="md_el_avatar_01_src" id="md-el-avatar-01" ref="md_el_avatar_01" style="border-radius: 4px; max-height: 8.5rem; max-width: 8.5rem; background-size: cover; box-shadow: 0 0.35rem 0.35rem 0 rgba(0,0,0,0.5); object-fit: cover;" :preview-src-list="[md_el_avatar_01_src]">
-                    </el-image>
+                  <div class="image-source-preview" :class="{ 'has-image': md_img_base64String }">
+                    <el-image v-if="imagePreview" :src="imagePreview" fit="contain" alt="所选胸片预览"
+                      :preview-src-list="[imagePreview]" />
+                    <span v-else>胸片预览</span>
                   </div>
                 </div>
               </div>
@@ -535,6 +694,7 @@ beforeUnmount() {
       </el-container>
     </el-container>
 
+    <ChestImageCamera v-if="cameraVisible" @close="cameraVisible = false" @capture="useCameraImage" />
     <el-button class="screening-history" plain @click="openReportHistory">历史报告</el-button>
     <el-dialog v-model="reportHistoryVisible" title="历史报告" width="min(920px, 96vw)">
       <form class="history-filters" @submit.prevent="loadReportHistory()">
@@ -673,22 +833,27 @@ beforeUnmount() {
             </ul>
         </div>
         
-        <section class="record-link" aria-label="关联病历">
-            <h4>人工复核后关联病历</h4>
+        <section class="record-link" aria-label="人工复核与发布">
+            <h4>医师复核与发布</h4>
             <p v-if="linkedRecord">
                 <router-link :to="{name: 'MedicalRecordInner', query: {medrecId: linkedRecord.medrec_id}}">打开已关联病历</router-link>
             </p>
-            <template v-else-if="canAssociate">
+            <template v-if="canAssociate">
+                <p v-if="publication">已发布第 {{ publication.version }} 版，修订会保留历史版本。</p>
                 <el-autocomplete v-model="linkPatientId" aria-label="患者姓名或账号编号"
-                  placeholder="搜索已有病历的患者，或输入账号编号"
+                  placeholder="选择已授权患者或输入账号编号" :disabled="!!publication || !!md_reportData.assigned_patient_id"
                   :fetch-suggestions="suggestPatients" :trigger-on-focus="false" clearable maxlength="100"
                   @update:model-value="linkConfirmed = false">
                     <template #default="{ item }">
                         <strong>{{ item.patient_name }}</strong> <small>{{ item.patient_id }}</small>
                     </template>
                 </el-autocomplete>
+                <label>医师确认结论</label>
+                <el-input v-model="doctorConclusion" type="textarea" :rows="3" maxlength="4000" placeholder="人工核对后填写正式结论" @input="linkConfirmed=false" />
+                <label>医师建议</label>
+                <el-input v-model="doctorAdvice" type="textarea" :rows="3" maxlength="4000" placeholder="填写面向患者的建议" @input="linkConfirmed=false" />
                 <el-checkbox v-model="linkConfirmed">已复核报告并核对患者身份</el-checkbox>
-                <el-button :loading="linkSaving" :disabled="!linkConfirmed || !linkPatientId.trim()" @click="linkReport">关联病历</el-button>
+                <el-button type="primary" :loading="linkSaving" :disabled="!linkConfirmed || !linkPatientId.trim() || !doctorConclusion.trim()" @click="linkReport">{{ publication ? '发布修订版' : '发布报告并关联病历' }}</el-button>
             </template>
             <p v-else>该报告为存档，可查看内容和导出 PDF。</p>
         </section>
@@ -712,6 +877,32 @@ beforeUnmount() {
 .history-filters { display: grid; grid-template-columns: minmax(0, 1fr) 8rem auto; gap: .5rem; margin-bottom: .8rem; }
 .history-pagination { margin-top: .8rem; }
 .record-link { margin: 1rem 0; padding: 1rem; border: 1px solid #d8e4e8; border-radius: .5rem; }
+.header-nowrap { white-space: nowrap; }
+.usage-role { display: flex; align-items: baseline; gap: .15rem; line-height: 1.55; }
+.usage-role .el-icon { flex-shrink: 0; }
+.patient-info { display: flex; flex-wrap: wrap; align-items: flex-end; gap: .85rem 1rem; box-sizing: border-box; width: 100%; margin-bottom: 1rem; padding: .85rem 1rem 1rem; background-color: #fff; border-radius: .65rem; }
+.patient-field { display: flex; flex-direction: column; flex: 1 1 7rem; min-width: 0; gap: .4rem; }
+.patient-field-name { flex: 2.4 1 15rem; }
+.patient-field label { color: #334155; font-size: .85rem; font-weight: 600; }
+.patient-field-control { width: 100%; }
+.patient-lookup { flex: 1 1 100%; display:grid; gap:.45rem; min-width:0; }
+.patient-lookup label,.record-link label { font-weight:600; }
+.patient-lookup small { color:#475569; white-space:pre-wrap; overflow-wrap:anywhere; }
+.record-link { display:grid; gap:.7rem; }
+.image-quality { padding:.55rem; background:#eef4f7; border-radius:5px; font-size:.8rem; line-height:1.4; color:#2f4554; }
+.image-quality.error { color:#a32b2b; background:#fff0ee; }
+.image-source-section { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 1rem; margin: .5rem 0 0 1rem; }
+.image-source-controls { flex: 1 1 17rem; min-width: 0; max-width: 24rem; }
+.image-source-heading { font-family: HPHS, sans-serif; margin: .25rem 0 .65rem; }
+.image-source-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.image-source-actions .el-button { margin: 0; min-height: 36px; padding: .45rem .75rem; }
+.image-source-actions .el-icon, .image-analyze-button .el-icon { margin-right: .35rem; }
+.image-source-meta { display: flex; align-items: center; gap: .5rem; min-height: 2rem; margin-top: .35rem; color: #4b5563; font-size: .75rem; }
+.image-source-meta span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.image-analyze-button { width: 100%; margin-top: .8rem; }
+.image-source-preview { flex: 0 1 9rem; width: 9rem; aspect-ratio: 1; display: grid; place-items: center; overflow: hidden; border: 1px dashed #aeb9c6; border-radius: 8px; background-color: #f8fafc; color: #64748b; font-size: .85rem; }
+.image-source-preview.has-image { border-style: solid; background-color: #1e2630; }
+.image-source-preview .el-image { width: 100%; height: 100%; }
 @font-face 
 {
   font-family: font01;

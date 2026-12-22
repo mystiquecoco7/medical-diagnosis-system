@@ -143,7 +143,7 @@
           <button class="card-btn view-btn" @click.stop="viewRecord(record.medrecId)">
             📖 查看详情
           </button>
-          <button class="card-btn delete-btn" @click.stop="deleteRecord(record.medrecId, $event)">
+          <button v-if="userType === 1 && !record.medrecId.startsWith('MR-RPT-')" class="card-btn delete-btn" @click.stop="deleteRecord(record.medrecId, $event)">
             🗑️ 删除
           </button>
         </div>
@@ -236,7 +236,7 @@ export default {
         this.userId = getCookie('userId') || ''
         const userRes = await getUserInfo(this.userId)
         if (userRes.data.code === 0) {
-          this.userType = parseInt(userRes.data.userInfo.userType)
+          this.userType = userRes.data.userInfo.role === 'doctor' ? 1 : 0
           await this.loadMedicalRecords()
         } else { errHandle('获取用户信息失败：' + userRes.data.msg); this.loading = false }
       } catch (error) { errHandle('加载用户信息时出错：' + error.message); this.loading = false }

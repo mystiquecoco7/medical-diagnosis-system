@@ -257,6 +257,47 @@ def init_db():
         CREATE INDEX IF NOT EXISTS medical_records_doctor_patient
         ON medical_records(doctor_id, patient_id)
     """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS patient_profiles (
+            patient_id TEXT PRIMARY KEY, full_name TEXT NOT NULL,
+            sex TEXT NOT NULL DEFAULT '', age TEXT NOT NULL DEFAULT '',
+            history TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL
+        )
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS doctor_profiles (
+            doctor_id TEXT PRIMARY KEY, full_name TEXT NOT NULL,
+            hospital TEXT NOT NULL, department TEXT NOT NULL,
+            professional_title TEXT NOT NULL, license_number TEXT NOT NULL,
+            updated_at INTEGER NOT NULL, verified_at INTEGER
+        )
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS screening_requests (
+            request_id TEXT PRIMARY KEY, patient_id TEXT NOT NULL, doctor_id TEXT NOT NULL,
+            profile_json TEXT NOT NULL, complaint TEXT NOT NULL, image_payload TEXT NOT NULL DEFAULT '',
+            cloud_consent INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'submitted',
+            report_id TEXT UNIQUE, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+        )
+    """)
+    cursor.execute("CREATE INDEX IF NOT EXISTS screening_request_doctor ON screening_requests(doctor_id, state, updated_at)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS screening_request_patient ON screening_requests(patient_id, updated_at)")
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS diagnosis_publications (
+            report_id TEXT NOT NULL, version INTEGER NOT NULL, patient_id TEXT NOT NULL,
+            doctor_id TEXT NOT NULL, conclusion TEXT NOT NULL, advice TEXT NOT NULL,
+            snapshot_json TEXT NOT NULL, published_at INTEGER NOT NULL,
+            PRIMARY KEY (report_id, version)
+        )
+    """)
+    cursor.execute("CREATE INDEX IF NOT EXISTS published_patient_history ON diagnosis_publications(patient_id, published_at)")
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS clinical_audit (
+            event_id INTEGER PRIMARY KEY AUTOINCREMENT, actor_id TEXT NOT NULL,
+            action TEXT NOT NULL, object_id TEXT NOT NULL, created_at INTEGER NOT NULL
+        )
+    """)
     
     # 诊疗事项表
     cursor.execute('''

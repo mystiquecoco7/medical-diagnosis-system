@@ -58,12 +58,12 @@ def draw_footer(canvas, document):
     canvas.line(document.leftMargin, 43, width - document.rightMargin, 43)
     canvas.setFont(FONT_NAME, 9)
     canvas.setFillColor(NOTE.textColor)
-    canvas.drawString(document.leftMargin, 28, "AI 辅助筛查记录 · 需人工复核")
+    canvas.drawString(document.leftMargin, 28, "医师复核报告" if getattr(document, "mmads_published", False) else "AI 辅助筛查记录 · 需人工复核")
     canvas.drawRightString(width - document.rightMargin, 28, f"第 {document.page} 页")
     canvas.restoreState()
 
 
-def build_screening_pdf(snapshot):
+def build_screening_pdf(snapshot, patient_only=False):
     report = snapshot["report_data"]
     record = snapshot["linked_record"]
     buffer = BytesIO()
@@ -71,6 +71,8 @@ def build_screening_pdf(snapshot):
         buffer, pagesize=A4, title="多模态辅助筛查报告", author="MMADS",
         leftMargin=45, rightMargin=45, topMargin=42, bottomMargin=55,
     )
+    publication = snapshot.get("publication")
+    document.mmads_published = bool(publication)
     story = []
 
     def add(value, style=BODY):
@@ -78,9 +80,12 @@ def build_screening_pdf(snapshot):
             story.append(CondPageBreak(66))
         story.append(paragraph(value, style))
 
-    add("多模态辅助筛查报告", TITLE)
+    add("医师复核报告" if publication else "多模态辅助筛查报告（草稿）", TITLE)
     add(f"报告编号 {report['report_id']}\n生成时间 {report['created_at'] or '未记录'}", NOTE)
-    add("AI 辅助生成，仅供筛查与人工复核使用。", NOTE)
+    if publication:
+        add(f"正式版本：第 {publication['version']} 版 · 发布时间：{publication['published_at']}", NOTE)
+    else:
+        add("AI 辅助生成，仅供筛查与人工复核使用。", NOTE)
 
     add("患者与病历", SECTION)
     age = report["patient_age"]
@@ -91,6 +96,15 @@ def build_screening_pdf(snapshot):
         add(f"已关联病历：{record['medrec_id']}\n关联时间：{record['created_at']}")
     else:
         add("病历状态：待关联" if snapshot["can_associate"] else "病历状态：存档")
+
+    if publication:
+        add("医师确认结论", SECTION)
+        add(publication["conclusion"])
+        add("医师建议", SECTION)
+        add(publication["advice"] or "未填写")
+    if patient_only:
+        document.build(story, onFirstPage=draw_footer, onLaterPages=draw_footer)
+        return buffer.getvalue()
 
     add("主诉与文本证据", SECTION)
     add(report["symptoms_text"] or "未录入主诉")
@@ -104,6 +118,11 @@ def build_screening_pdf(snapshot):
     info = report.get("image_info")
     if info:
         add(f"读取文件：{info['format']} · {info['width']} × {info['height']} · SHA256 {info['sha256']}", NOTE)
+    model_versions = report.get("model_versions") or {}
+    if model_versions:
+        add(f"预处理：{model_versions.get('preprocessing', '未记录')} · 模型性能状态：未验证", NOTE)
+        add(f"ResNet18 SHA256 {model_versions.get('resnet18_sha256', '')}", NOTE)
+        add(f"YOLO SHA256 {model_versions.get('yolo_sha256', '')}", NOTE)
     add(f"I1 · ResNet18 模型分数：{report['resnet_score'] or '未分析'}")
     add(f"I2 · 定位结果：{report['lesion_location'] or '未记录'}")
     add(report["image_findings"] or "未记录影像表现")

@@ -23,6 +23,7 @@ export
     adminGetAllForums, adminDeleteForum,  // 管理员相关API
     adminGetSystemLog,  // 管理员查看系统日志
     aiDiagnosis, drugRecommendation, exportReportPDF, getDiagnosisReports, getDiagnosisReportEvidence, associateDiagnosisReport, searchKnownPatients, queueDiagnosisReview, followDiagnosisReview, logout,
+    clinicalGet, clinicalPost,
 }
 
 function convertBlobToBase64(blob) {
@@ -92,8 +93,15 @@ function loginVerification(userLoginKey, userLoginKeyType, userPassword)
     });
 };
 
-function register(data)
+async function register(data)
 {
+    const mismatch = '当前后端版本不支持患者与医师分开注册，请重新启动后端服务。';
+    const { data: capabilities } = await axios.get(baseURL + '/registrationCapabilities').catch(() => {
+        throw new Error(mismatch);
+    });
+    if (!capabilities?.roles?.includes(data.role) || capabilities.doctorRequiresApproval !== true || capabilities.profileSetupRequired !== true) {
+        throw new Error(mismatch);
+    }
     return axios.post(baseURL + '/register', data);
 }
 
@@ -111,8 +119,16 @@ function getDiagnosisReportEvidence(reportId) {
     return axios.post(baseURL + '/getDiagnosisReportEvidence', {reportId}, {headers: {'Authorization': getToken()}});
 }
 
-function associateDiagnosisReport(reportId, patientId) {
-    return axios.post(baseURL + '/associateDiagnosisReport', {reportId, patientId}, {headers: {'Authorization': getToken()}});
+function associateDiagnosisReport(reportId, patientId, review) {
+    return axios.post(baseURL + '/associateDiagnosisReport', {reportId, patientId, ...review}, {headers: {'Authorization': getToken()}});
+}
+
+function clinicalGet(path, params = {}) {
+    return axios.get(baseURL + '/clinical/' + path, {params, headers: {'Authorization': getToken()}});
+}
+
+function clinicalPost(path, data = {}) {
+    return axios.post(baseURL + '/clinical/' + path, data, {headers: {'Authorization': getToken()}});
 }
 
 function searchKnownPatients(query) {
@@ -160,14 +176,14 @@ function downloadResponse(response, filename) {
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-async function exportReportPDF(reportId) {
-    const response = await axios.post(baseURL + '/exportReportPDF', {reportId}, {
+async function exportReportPDF(reportId, version) {
+    const response = await axios.post(baseURL + '/exportReportPDF', {reportId, version}, {
         headers: {'Authorization': getToken()}, responseType: 'blob',
     });
     if (response.data.type !== 'application/pdf' || await response.data.slice(0, 4).text() !== '%PDF') {
         throw new Error('服务器未返回有效的 PDF');
     }
-    downloadResponse(response, '报告_' + reportId + '.pdf');
+    downloadResponse(response, '报告_' + reportId + (version ? '_v' + version : '') + '.pdf');
 }
 
 // 03.获取用户头像
