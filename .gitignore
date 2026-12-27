@@ -40,3 +40,14 @@ Thumbs.db
 .idea/
 .vscode/
 *.log
+
+# 本地回归测试临时目录
+diagnosis-test-*/
+clinical-smoke-*/
+model-smoke-*/
+
+# 本机运行/测试临时产物
+_eval_run/
+.workbuddy/
+*.db.bak_*
+test/

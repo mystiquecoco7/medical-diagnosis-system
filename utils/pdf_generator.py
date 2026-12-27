@@ -30,6 +30,8 @@ SECTION = ParagraphStyle(
     textColor=colors.HexColor("#126775"),
 )
 NOTE = ParagraphStyle("Note", parent=BODY, fontSize=9, leading=14, textColor=colors.HexColor("#4e636b"))
+PATIENT_BODY = ParagraphStyle("PatientBody", parent=BODY, fontSize=13, leading=22, spaceAfter=9)
+PATIENT_SECTION = ParagraphStyle("PatientSection", parent=SECTION, fontSize=16, leading=24, keepWithNext=True)
 
 
 def paragraph(value, style=BODY):
@@ -76,38 +78,63 @@ def build_screening_pdf(snapshot, patient_only=False):
     story = []
 
     def add(value, style=BODY):
-        if style is SECTION:
+        if style is SECTION or style is PATIENT_SECTION:
             story.append(CondPageBreak(66))
+        if patient_only:
+            style = PATIENT_BODY if style is BODY else PATIENT_SECTION if style is SECTION else style
         story.append(paragraph(value, style))
 
-    add("医师复核报告" if publication else "多模态辅助筛查报告（草稿）", TITLE)
+    add("患者检查与诊疗说明" if patient_only else "医师复核报告" if publication else "多模态辅助筛查报告（草稿）", TITLE)
     add(f"报告编号 {report['report_id']}\n生成时间 {report['created_at'] or '未记录'}", NOTE)
     if publication:
         add(f"正式版本：第 {publication['version']} 版 · 发布时间：{publication['published_at']}", NOTE)
     else:
         add("AI 辅助生成，仅供筛查与人工复核使用。", NOTE)
+    incomplete = any((report.get(field) or "").strip() in ("", "未提供", "待填写")
+                     for field in ("patient_name", "patient_sex", "patient_age"))
+    if incomplete:
+        add("提示：患者基本信息未完善，本报告仅供内部核对，请补充身份信息后再对外出具。", NOTE)
 
     add("患者与病历", SECTION)
     age = report["patient_age"]
-    age_text = f"{age} 岁" if age.isdecimal() else age or "待填写"
-    add(f"患者姓名：{report['patient_name'] or '待填写'}    性别：{report['patient_sex'] or '待填写'}    年龄：{age_text}")
+    age_text = f"{age} 岁" if age.isdecimal() else age or "未提供"
+    add(f"患者姓名：{report['patient_name'] or '未提供'}    性别：{report['patient_sex'] or '未提供'}    年龄：{age_text}")
     add(f"报告医生：{report['doctor_name'] or '未记录'}")
     if record:
         add(f"已关联病历：{record['medrec_id']}\n关联时间：{record['created_at']}")
+    elif publication and not publication["patient_id"]:
+        add("临时就诊报告")
     else:
         add("病历状态：待关联" if snapshot["can_associate"] else "病历状态：存档")
 
     if publication:
         add("医师确认结论", SECTION)
         add(publication["conclusion"])
-        add("医师建议", SECTION)
+        explanation = publication.get("patient_explanation", {})
+        if explanation.get("summary"):
+            add("本次检查说明", SECTION)
+            add(explanation["summary"])
+        if explanation.get("directions"):
+            add("可能的诊断方向与待确认事项", SECTION)
+            add(explanation["directions"])
+        add("接下来怎么办" if patient_only else "医师建议", SECTION)
         add(publication["advice"] or "未填写")
+        if publication.get("guideline_sources"):
+            add("指南依据", SECTION)
+            for source in publication["guideline_sources"]:
+                add(f"{source['source']}（{source['version']}） · {source['section']} · {source['title']}")
+                add(source["url"], NOTE)
     if patient_only:
         document.build(story, onFirstPage=draw_footer, onLaterPages=draw_footer)
         return buffer.getvalue()
 
     add("主诉与文本证据", SECTION)
     add(report["symptoms_text"] or "未录入主诉")
+    if report.get("patient_history"):
+        add("患者健康史（档案或医师补充）", NOTE)
+        add(report["patient_history"])
+    if report.get("text_summary"):
+        add(report["text_summary"])
     for card in (card for card in snapshot["evidence"] if card["kind"] == "text"):
         add(f"{card['id']} · {card['title']}：{card['value']}", NOTE)
     if not snapshot["evidence"] and report["extracted_symptoms"]:
@@ -123,8 +150,11 @@ def build_screening_pdf(snapshot, patient_only=False):
         add(f"预处理：{model_versions.get('preprocessing', '未记录')} · 模型性能状态：未验证", NOTE)
         add(f"ResNet18 SHA256 {model_versions.get('resnet18_sha256', '')}", NOTE)
         add(f"YOLO SHA256 {model_versions.get('yolo_sha256', '')}", NOTE)
-    add(f"I1 · ResNet18 模型分数：{report['resnet_score'] or '未分析'}")
+    add(f"I1 · ResNet18 肺炎分类参考分数：{report['resnet_score'] or '未分析'}")
     add(f"I2 · 定位结果：{report['lesion_location'] or '未记录'}")
+    for card in snapshot["evidence"]:
+        if card.get("region"):
+            add(f"{card['id']} · {card['title']}：{card['value']} · {card['detail']}", NOTE)
     add(report["image_findings"] or "未记录影像表现")
     if snapshot["evidence_warning"]:
         add(snapshot["evidence_warning"], NOTE)
@@ -134,11 +164,29 @@ def build_screening_pdf(snapshot, patient_only=False):
     image = report_image(report["heatmap_image"], document.width)
     if image:
         story.append(KeepTogether([image, paragraph("图 · YOLO 待复核区域", NOTE)]))
+    for key, caption in (("candidate_image", "图 · YOLO 低置信候选区域（需人工确认）"),
+                         ("attention_image", "图 · ResNet18 Grad-CAM 分类关注区域（非病灶定位）")):
+        preview = report_image(report.get(key, ""), document.width)
+        if preview:
+            story.append(KeepTogether([preview, paragraph(caption, NOTE)]))
+
+    if report.get("alignment"):
+        add("逐类图文证据对照", SECTION)
+        for row in report["alignment"]:
+            score = row.get("max_confidence")
+            score_text = f"，最高定位置信分数 {score:.1%}" if score is not None else ""
+            add(f"{row['label']} · {row['relation']}", NOTE)
+            add(f"正式定位 {row['regular_count']} 处{score_text}；低置信候选 {row['candidate_count']} 处；主诉同类表述：{row['text_status']}")
+            if row.get("context_terms"):
+                add("相关复核线索：" + "、".join(row["context_terms"]))
+            if row.get("qualified_context"):
+                add("其他临床表述：" + "、".join(row["qualified_context"]))
+            add("依据：" + "、".join(row["evidence_ids"]), NOTE)
 
     add("本地报告摘要", SECTION)
     add(report["final_diagnosis"] or "待人工复核")
     if report["initial_diagnosis"]:
-        add(f"初步记录：{report['initial_diagnosis']}")
+        add(f"影像待复核类别：{report['initial_diagnosis']}")
     add(f"风险等级记录：{report['severity_display']}")
     if report["reasoning"]:
         add(report["reasoning"])
@@ -151,9 +199,15 @@ def build_screening_pdf(snapshot, patient_only=False):
         if review:
             for role in review["results"]:
                 if role["status"] == "completed":
-                    add(f"{label} · {role['role']}（证据 {'、'.join(role['evidence_ids'])}）", NOTE)
-                    add(role["summary"])
-                    add(f"待复核：{role['limitation']}", NOTE)
+                    add(f"{label} · {role['role']}", NOTE)
+                    if role.get("paragraphs"):
+                        for section in role["paragraphs"]:
+                            add(f"{section['title']}（证据 {'、'.join(section['evidence_ids'])}）", NOTE)
+                            add(section["text"])
+                    else:
+                        add(role["summary"])
+                        add(f"证据 {'、'.join(role['evidence_ids'])}", NOTE)
+                    add(f"核对事项：{role['limitation']}", NOTE)
     if not snapshot["reviews"]:
         add("未保存云端复核结果。", NOTE)
 

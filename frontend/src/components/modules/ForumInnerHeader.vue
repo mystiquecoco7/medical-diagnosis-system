@@ -6,8 +6,8 @@
     <div class="c">
       <div class="drop drop2"></div>
       <div class="text-c">
-        <h1 id="h101">Welcome To MMADS Forum.</h1>
-        <h1 id="h102">Forum</h1>
+        <h1 id="h101">MMADS 医疗论坛</h1>
+        <h1 id="h102">Welcome To MMADS Forum</h1>
       </div>
     </div>
   </div>

@@ -8,10 +8,12 @@ import $ from "jquery"
 import jQuery from "jquery";
 import { loginVerification, setToken, setCookie, getCookie, convertBlobToBase64 } from "@/api/api";
 import { errHandle, msgHandle, successHandle } from "@/utils/tools";
+import { Hide, View } from '@element-plus/icons-vue';
 
 export default
 {
   name: "Login",
+  components: { Hide, View },
   mounted(){
     if(window.innerWidth<=640){
       this.$router.replace({ name: 'LoginMobile', query: this.$route.query });
@@ -31,16 +33,11 @@ export default
     return{
       userLoginKey:'',
       password:'',
-      userLoginKeyType: false,
+      showPassword:false,
       images:[],
       backgroundImageNumber:7,
       timer:null,
       isLoginWaiting:false
-    }
-  },
-  computed: {
-    userLoginKeyTypeNumber(){
-      return this.userLoginKeyType ? 1 : 0;
     }
   },
   methods:
@@ -86,7 +83,7 @@ export default
               return;
           }
 
-          loginVerification(this.userLoginKey, this.userLoginKeyTypeNumber, this.password)
+          loginVerification(this.userLoginKey, 0, this.password)
               .then(res => {
                   if (res.data.code === 0) {
                       const token = res.data.data.accessToken;
@@ -106,7 +103,7 @@ export default
                       
                       setTimeout(() => {
                           // ← 根据角色跳转不同页面
-                          const destination = res.data.data.needsProfile ? 'AccountSetup' : ({admin: 'AdminPanel', patient: 'ClinicalWorkspace', doctor: 'ClinicalWorkspace', doctor_pending: 'AccountSetup'}[role] || 'PersonalPage');
+                          const destination = res.data.data.needsProfile ? 'AccountSetup' : ({admin: 'AdminPanel', patient: 'PatientChecks', doctor: 'PatientManagement', doctor_pending: 'AccountSetup'}[role] || 'PersonalPage');
                           this.$router.push({name: destination});
                       }, 1000);
                   } else {
@@ -176,18 +173,14 @@ jQuery('.login-reg-panel input[type="radio"]').on('change', function() {
     <div class="white-panel" style="padding: 0 0 0 0; border-radius: 9px;">
       <div class="login-show">
         <img src="/images/mkty_en_light.svg" />
-        <input type="text" placeholder="User Identification" v-model="userLoginKey" style="border-radius: 10px;border-width: 2px;">
-        <input type="password" placeholder="Password" v-model="password" style="border-radius: 10px;border-width: 2px;">
-        <input type="button" value="登录平台" class="login-input-button" @click="LoginBtn()">
-        <div>
-          <div class="form-check" id="conf_check01">
-            <input type="checkbox" class="form-check-input" id="conf" checked v-model="userLoginKeyType">
-            <label class="form-check-label" for="conf" style="font-size: small;">
-              使用联系方式登录<br>
-              不勾选则使用账号登录
-            </label><br>
-          </div>
+        <input type="text" placeholder="用户名或账号 ID" v-model="userLoginKey" style="border-radius: 10px;border-width: 2px;">
+        <div class="password-field">
+          <input :type="showPassword ? 'text' : 'password'" placeholder="密码" aria-label="密码" autocomplete="current-password"
+            v-model="password" @keyup.enter="LoginBtn()">
+          <button type="button" :aria-label="showPassword ? '隐藏密码' : '显示密码'" :title="showPassword ? '隐藏密码' : '显示密码'"
+            :aria-pressed="showPassword" @click="showPassword = !showPassword"><el-icon><Hide v-if="showPassword" /><View v-else /></el-icon></button>
         </div>
+        <input type="button" value="登录平台" class="login-input-button" @click="LoginBtn()">
       </div>
       <div class="register-show">
         <h2>注册账号</h2>
@@ -198,7 +191,7 @@ jQuery('.login-reg-panel input[type="radio"]').on('change', function() {
           <input type="checkbox" class="form-check-input" id="conf01" checked required>
           <label class="form-check-label" for="conf">注册前，请阅读并同意《注册须知》</label>
         </div><br>
-        <input type="button" value="进入注册" style="border-radius: 10px;" onclick="gotoRegister()">
+        <input type="button" value="进入注册" style="border-radius: 10px;" @click="openInNewTab('/Register')">
       </div>
     </div>
   </div>
@@ -233,6 +226,10 @@ jQuery('.login-reg-panel input[type="radio"]').on('change', function() {
 </template>
 
 <style scoped>
+.password-field { position:relative; display:flow-root; width:100%; }
+.password-field input { border-radius:10px; border-width:2px; padding-right:3rem; }
+.password-field button { position:absolute; inset-inline-end:.55rem; top:50%; transform:translateY(-50%); display:grid; place-items:center; width:2.15rem; height:2.15rem; background:none; border:0; border-radius:.4rem; color:#344e66; cursor:pointer; font-size:1.15rem; }
+.password-field button:hover { background:#e5edf3; }
 input[type="text"]:hover,input[type="password"]:hover,
 input[type="text"]:active,input[type="password"]:active
 {

@@ -10,13 +10,22 @@ from ultralytics import YOLO
 
 from utils.logger import medical_log
 
+FINDING_LABELS = {
+    "Atelectasis": "肺不张", "Calcification": "钙化", "Consolidation": "肺实变",
+    "Effusion": "胸腔积液", "Emphysema": "肺气肿", "Fibrosis": "纤维化",
+    "Fracture": "骨折", "Mass": "肿块", "Nodule": "结节",
+    "Pneumothorax": "气胸", "pneumonia": "肺炎",
+}
+
 class PneumoniaDetector:
     def __init__(self, model_path=None):
         if model_path is None:
             # 自动找到项目根目录下的 models/best.pt
             current_dir = os.path.dirname(os.path.abspath(__file__))
             project_root = os.path.dirname(os.path.dirname(current_dir))
-            model_path = os.path.join(project_root, "models", "best.pt")
+            model_path = os.path.join(project_root, "models", "chestx10_v1.pt")
+            if not os.path.isfile(model_path):
+                model_path = os.path.join(project_root, "models", "best.pt")
 
         self.model_path = model_path
         self.model = None
@@ -24,7 +33,7 @@ class PneumoniaDetector:
         try:
             self.model = YOLO(model_path)
             self.is_ready = True
-            medical_log("✅ YOLO肺炎检测模型加载成功！", "info")
+            medical_log(f"YOLO 胸片定位模型加载成功：{os.path.basename(model_path)}，{len(self.model.names)} 类", "info")
         except Exception as e:
             medical_log(f"⚠️ YOLO模型加载失败（不影响基础工作流）: {e}", "warning")
     
@@ -36,50 +45,71 @@ class PneumoniaDetector:
             return {"status": "unavailable", "boxes": [], "count": 0, "annotated_image": ""}
         
         # 1. 鲁棒性检查：读取图片
-        img = cv2.imread(image_path)
+        img = cv2.imread(image_path, cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
         if img is None:
             medical_log(f"❌ YOLO检测失败：无法读取路径下的图片 {image_path}", "error")
             return {"status": "failed", "boxes": [], "count": 0, "annotated_image": ""}
         
         try:
             # 2. 仅执行一次推理
-            results = self.model(image_path, conf=conf)
+            # Preserve the regular threshold and retain a separate low-confidence tier.
+            results = self.model(img, conf=min(conf, 0.15), verbose=False)
         except Exception as e:
             medical_log(f"❌ YOLO神经网络推理崩溃: {e}", "error")
             return {"status": "failed", "boxes": [], "count": 0, "annotated_image": ""}
         
         boxes = []
+        candidates = []
         for r in results:
             if r.boxes is not None:
                 for box in r.boxes:
                     xyxy = box.xyxy[0].cpu().numpy().tolist()
                     x1, y1, x2, y2 = int(xyxy[0]), int(xyxy[1]), int(xyxy[2]), int(xyxy[3])
                     confidence = float(box.conf[0].cpu().numpy())
+                    class_id = int(box.cls[0].item())
+                    class_name = r.names[class_id]
                     
-                    boxes.append({
+                    region = {
                         "x1": x1,
                         "y1": y1,
                         "x2": x2,
                         "y2": y2,
-                        "confidence": confidence
-                    })
-                    
-                    # 3. 实时在内存中绘制标注框
-                    cv2.rectangle(img, (x1, y1), (x2, y2), (0, 255, 0), 2)
-                    text_y = max(y1 - 10, 20)  # 防止文字被顶部截断
-                    cv2.putText(img, f"Pneumonia {confidence:.2f}", (x1, text_y),
-                                cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1, cv2.LINE_AA)
-        
-        # 4. 一步到位转为 Base64
-        encoded, buffer = cv2.imencode('.png', img)
-        annotated_image = f"data:image/png;base64,{base64.b64encode(buffer).decode('utf-8')}" if encoded else ""
+                        "confidence": confidence,
+                        "class_id": class_id,
+                        "class_name": class_name,
+                        "class_label": FINDING_LABELS.get(class_name, class_name),
+                    }
+                    (boxes if confidence >= conf else candidates).append(region)
         
         return {
+            "image_size": (img.shape[1], img.shape[0]),
             "status": "completed",
             "boxes": boxes,
             "count": len(boxes),
-            "annotated_image": annotated_image
+            "annotated_image": self.draw_regions(img, boxes),
+            "candidate_boxes": candidates,
+            "candidate_image": self.draw_regions(img, candidates, low_confidence=True),
         }
+
+    @staticmethod
+    def draw_regions(image, boxes, low_confidence=False):
+        if not boxes:
+            return ""
+        h, w = image.shape[:2]
+        scale = min(1.0, 1024 / max(h, w))
+        preview = cv2.resize(image, (max(1, round(w*scale)), max(1, round(h*scale)))) if scale < 1 else image.copy()
+        # BGR colors distinguish simultaneously detected classes on gray X-rays.
+        palette = [(40, 230, 40), (255, 190, 40), (100, 100, 255), (230, 100, 230),
+                   (230, 230, 40), (60, 180, 255), (255, 120, 100), (140, 255, 160),
+                   (220, 130, 255), (255, 255, 120)]
+        for box in boxes:
+            color = (35, 180, 255) if low_confidence else palette[box.get("class_id", 0) % len(palette)]
+            x1, y1, x2, y2 = [round(box[key]*scale) for key in ('x1','y1','x2','y2')]
+            cv2.rectangle(preview, (x1,y1), (x2,y2), color, 2)
+            label = f"{box.get('class_name', 'YOLO')} {box['confidence']:.2f}"
+            cv2.putText(preview, label, (x1, max(18,y1-7)), cv2.FONT_HERSHEY_SIMPLEX, .5, color, 1, cv2.LINE_AA)
+        encoded, buffer = cv2.imencode('.png', preview)
+        return f"data:image/png;base64,{base64.b64encode(buffer).decode('utf-8')}" if encoded else ""
     def generate_heatmap_from_boxes(self, image_path, boxes):
         """根据YOLO检测框生成热力图"""
         import numpy as np
@@ -88,7 +118,7 @@ class PneumoniaDetector:
             return ""
         
         # 读取图片尺寸
-        img = cv2.imread(image_path)
+        img = cv2.imread(image_path, cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
         if img is None:
             return ""
         

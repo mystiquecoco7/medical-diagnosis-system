@@ -26,6 +26,7 @@ export default
     return {
         hp_userId:-1,
         hp_userName:"",
+        hp_userRole:getCookie('role') || '',
         GreetContext:greetContext,
         hp_importantItemArray:[],
         hp_dialogFormVisible:false,
@@ -52,7 +53,8 @@ export default
       
       getUserInfo(this.hp_userId).then((res) => {
           if (res.data && res.data.userInfo) {
-              this.hp_userName = res.data.userInfo.userName || '';
+              this.hp_userName = res.data.userInfo.displayName || res.data.userInfo.userName || '';
+              this.hp_userRole = res.data.userInfo.role || '';
           } else {
               this.hp_userName = '';
           }
@@ -150,6 +152,9 @@ export default
   mounted() 
   {
     this.hp_loadPage();
+    if (this.$route.query.denied === 'admin') {
+      this.$message && this.$message.warning('权限不足：管理员控制面板仅对管理员开放，已返回首页。');
+    }
   },
 }
 </script>
@@ -244,7 +249,7 @@ export default
             <div class="HomePage-MenuRowDiv">
               <div style="flex-grow: 1;">
                 <div class="HomePage-ButtonDiv-Shell" >
-                  <div class="HomePage-ButtonDiv" @click="() => this.$router.push('/main/MedicalRecordOverview')"><el-icon><Star /></el-icon>病历管理</div>
+                  <div v-if="['doctor','patient'].includes(hp_userRole)" class="HomePage-ButtonDiv" @click="$router.push({name:hp_userRole === 'patient' ? 'PatientHistory' : 'MedicalRecordOverview'})"><el-icon><Star /></el-icon>{{ hp_userRole === 'patient' ? '历次病历查询' : '病历管理' }}</div>
                 </div>
               </div>
               <div style="flex-grow: 1;">
