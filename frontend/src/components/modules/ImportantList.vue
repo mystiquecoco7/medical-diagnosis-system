@@ -4,16 +4,10 @@
 <!-- 修改日期：2025年03月29日 -->
 <script>
 import ListHeader from "./ListHeader.vue";
-import { ChatDotRound, Opportunity, Clock, InfoFilled, Aim,
-  Finished, Delete, Flag, Refresh } from "@element-plus/icons-vue";
-import { getCurrentTime, getImportantList, addImportantItem, deleteImportantItem, finishImportantItem,
-  llmInferenceGetStatus, llmInferenceSubmitTask
- } from "@/api/api";
+import { Clock, InfoFilled, Aim,
+  Finished, Delete, Flag } from "@element-plus/icons-vue";
+import { getCurrentTime, getImportantList, addImportantItem, deleteImportantItem, finishImportantItem } from "@/api/api";
 import { convertTime, errHandle, successHandle, convertTimeChinese } from "@/utils/tools";
-import "@/assets/css/colorful_div.css";
-import "@/assets/css/rainbow_text.css";
-import { marked } from 'marked';
-import DOMPurify from "dompurify";
 
 export default
 {
@@ -21,15 +15,12 @@ export default
   components:
       {
         "ListHeader":ListHeader,
-        "ChatDotRound":ChatDotRound,
         "Clock":Clock,
         "InfoFilled":InfoFilled,
         "Aim":Aim,
-        "Opportunity":Opportunity,
         "Finished":Finished,
         "Delete":Delete,
         "Flag": Flag,
-        "Refresh":Refresh,
       },
   data()
   {
@@ -40,15 +31,11 @@ export default
       il_loading:false,
       il_timer01Id:0,
       il_addItemDialogVisible:false,
-      il_aiAncillaryAnalysisDialogVisible:false,
-      il_aiAncillaryAnalysisResult:"## AI正在思考...",
-      il_aiAncillaryAnalysisIntervalId:0,
-      il_aiAncillaryAnalysisLoading:false,
       il_addItemContent:"",
       il_priorityRadio_char:"0",
       il_listItemTimeMode_char:"0",
       il_weekRadio_char:"1",
-      il_timeRange:"",
+      il_timeRange:null,
       il_listItemContent:"",
       il_itemDialogVisible:false,
       il_itemDialogId:0,  // 事项id
@@ -73,9 +60,6 @@ export default
     il_weekRadio(){
       return parseInt(this.il_weekRadio_char);
     },
-    il_aiAncillaryAnalysisResultRendered(){
-      return DOMPurify.sanitize(marked.parse(this.il_aiAncillaryAnalysisResult));
-    }
   },
   methods:
   {   
@@ -133,7 +117,10 @@ export default
                 final_item.listItemEndTime = "-";
               }
               else if (item.listItemTimeMode == 2){
-                final_item.listItemTimeMode = "无时间要求"; 
+                final_item.listItemTimeMode = "无时间要求";
+                final_item.listItemStartTime = "-";
+                final_item.listItemEndTime = "-";
+                final_item.listItemTimeStatus = "无时间要求";
               }
               final_item.listItemTimeMode_number = item.listItemTimeMode;
               final_item.listItemPriority = item.listItemPriority == 0 ? "一般事项" : "紧急事项";
@@ -187,22 +174,46 @@ export default
 
               this.il_itemsArr.push(final_item);
             })
-            
-          } 
+          } else {
+            errHandle(res.data.msg || "读取诊疗事项失败。");
+          }
+        }).catch(() => {
+          errHandle("读取诊疗事项失败，请检查网络后重试。");
         })
+      },
+      il_openAddDrawer()
+      {
+        this.il_listItemContent = "";
+        this.il_listItemTimeMode_char = "0";
+        this.il_weekRadio_char = "1";
+        this.il_priorityRadio_char = "0";
+        this.il_timeRange = null;
+        this.il_addItemDialogVisible = true;
       },
       il_addItem()
       {
         // addImportantItem
-        const itemDialogContent = this.il_listItemContent;
+        const itemDialogContent = (this.il_listItemContent || "").trim();
+        if (itemDialogContent === "") {
+          errHandle("请输入事项内容！");
+          return;
+        }
         const itemDialogTimeMode = this.il_listItemTimeMode;
         var itemDialogStartTime = 0;
         var itemDialogEndTime = 0;
         const itemDialogPriority = this.il_priorityRadio;
         var itemDialogWeek = 1;
         if(itemDialogTimeMode == 0){
-          itemDialogStartTime = Math.floor(this.il_timeRange[0].getTime() / 1000);
-          itemDialogEndTime = Math.floor(this.il_timeRange[1].getTime() / 1000);
+          if (!Array.isArray(this.il_timeRange) || !this.il_timeRange[0] || !this.il_timeRange[1]) {
+            errHandle("请选择开始和结束时间！");
+            return;
+          }
+          itemDialogStartTime = Math.floor(new Date(this.il_timeRange[0]).getTime() / 1000);
+          itemDialogEndTime = Math.floor(new Date(this.il_timeRange[1]).getTime() / 1000);
+          if (itemDialogEndTime <= itemDialogStartTime) {
+            errHandle("结束时间必须晚于开始时间！");
+            return;
+          }
         }
         else if(itemDialogTimeMode == 1){
           itemDialogWeek = this.il_weekRadio;
@@ -213,8 +224,12 @@ export default
             this.il_addItemDialogVisible = false;
             this.il_itemsArr = [];
             this.il_pageload();
-          } 
-        })
+          } else {
+            errHandle(res.data.msg || "添加失败，请稍后重试。");
+          }
+        }).catch(() => {
+          errHandle("添加失败，请检查网络后重试。");
+        });
 
       },
       il_deleteItem(listItemId)
@@ -224,7 +239,11 @@ export default
             successHandle("删除成功！");
             this.il_itemsArr = [];
             this.il_pageload();
+          } else {
+            errHandle(res.data.msg || "删除失败，请稍后重试。");
           }
+        }).catch(() => {
+          errHandle("删除失败，请检查网络后重试。");
         });
       },
       il_finishItem(listItemId)
@@ -234,60 +253,12 @@ export default
             successHandle("已将该项标记完成。");
             this.il_itemsArr = [];
             this.il_pageload();
+          } else {
+            errHandle(res.data.msg || "标记完成失败，请稍后重试。");
           }
+        }).catch(() => {
+          errHandle("标记完成失败，请检查网络后重试。");
         });
-      },
-      il_aiAncillaryAnalysis()
-      {
-        this.il_aiAncillaryAnalysisDialogVisible = true;
-        this.il_aiAncillaryAnalysisLoading = true;
-        const history_context = [];
-        var prompt = "以下内容是用户的医疗事项清单，请你从时间安排、药物作用、诊疗时间等医学专业角度和逻辑方面，评判该用户的事项清单。";
-        for (var i = 0; i < this.il_itemsArr.length; i++){
-          const item = this.il_itemsArr[i];
-          prompt = prompt + "\n" + (i+1) + ". 诊疗事项内容：" + item.listItemContent;
-          prompt = prompt + "; 完成情况：" + item.listItemIsFinished;
-          prompt = prompt + "; 时间状态：" + item.listItemTimeStatus;
-          prompt = prompt + "; 事项类型：" + item.listItemTimeMode;
-          prompt = prompt + "; 优先级：" + item.listItemPriority;
-          if(item.listItemTimeMode_number == 0){
-            prompt = prompt + "; 时间：" + item.listItemStartTime + " ~ " + item.listItemEndTime;
-          }
-          else if(item.listItemTimeMode_number == 1){
-            prompt = prompt + "; 星期：" + item.listItemTimeWeek;
-          }
-          prompt = prompt + "\n";
-        }
-        llmInferenceSubmitTask(history_context, prompt).then((res) => {
-          if(res.data.code != 0) { 
-            errHandle("未成功发送数据：" + res.data.msg);
-            this.il_aiAncillaryAnalysisLoading = false;
-            this.il_aiAncillaryAnalysisDialogVisible = false;
-            return;
-          }
-          const task_id = res.data.taskId;
-          const il_aiIntervalId = setInterval(() => {
-            llmInferenceGetStatus(task_id).then((res2) => {
-              if(res2.data.code != 0) { 
-                clearInterval(il_aiIntervalId);
-                errHandle("未成功获取响应：" + res2.data.msg);
-                this.il_aiAncillaryAnalysisLoading = false;
-                this.il_aiAncillaryAnalysisDialogVisible = false;
-                return;
-              }
-              if (res2.data.taskStatus == 0){
-                clearInterval(il_aiIntervalId);
-                const task_result = res2.data.taskResult;
-                this.il_aiAncillaryAnalysisResult = task_result;
-                this.il_aiAncillaryAnalysisLoading = false;
-              }
-            });
-          }, 3500)
-        }).catch((error) => {
-          errHandle("AI分析执行失败：" + error);
-          this.il_aiAncillaryAnalysisLoading = false;
-          this.il_aiAncillaryAnalysisDialogVisible = false; 
-        })
       },
   },
   beforeUnmount()
@@ -349,8 +320,12 @@ export default
                   <div class="Medical-ItemDiv" v-else-if="item.listItemTimeMode_number == 1" style="background-color: transparent;">🕗时间：每周<b>{{ item.listItemTimeWeek }}</b></div>
                 </div>
                 <span class="Aims-Class-Span03">
-                  <span class="Aims-Class-Span04" @click="il_finishItem(item.listItemId)"><el-icon><Finished /></el-icon>&nbsp;标记完成</span>&nbsp;
-                  <span class="Aims-Class-Span04" @click="il_deleteItem(item.listItemId)"><el-icon><Delete /></el-icon>&nbsp;删除事项</span>&nbsp;
+                  <span :class="['Aims-Class-Span04', { disabled: item.listItemIsFinished_number == 1 }]" @click="item.listItemIsFinished_number == 0 && il_finishItem(item.listItemId)"><el-icon><Finished /></el-icon>&nbsp;标记完成</span>&nbsp;
+                  <el-popconfirm title="确定删除该事项？" confirm-button-text="删除" cancel-button-text="取消" @confirm="il_deleteItem(item.listItemId)">
+                    <template #reference>
+                      <span class="Aims-Class-Span04"><el-icon><Delete /></el-icon>&nbsp;删除事项</span>
+                    </template>
+                  </el-popconfirm>&nbsp;
                 </span>
                 &nbsp;
               </div>
@@ -395,7 +370,7 @@ export default
           <div id="Aims-Div20">
             <div id="PsyChat-Div06">
               <div class="PsyChat-Div07" style="margin-right: 1rem;">
-                <div class="PsyChat-SendButtonDiv" @click="il_addItemDialogVisible=true;">
+                <div class="PsyChat-SendButtonDiv" @click="il_openAddDrawer()">
                   <el-icon><Aim /></el-icon>&nbsp;<span class="PsyChat-Span02">添加事项</span>
                 </div>
               </div>
@@ -405,34 +380,6 @@ export default
       </div>
     </div>
   </div>
-
-  <el-dialog title="AI辅助分析" v-model="il_aiAncillaryAnalysisDialogVisible" width="60%" style="height: 66vh;">
-    <el-scrollbar max-height="50vh">
-    <el-card style="background-color: rgb(230, 230, 230);">
-    <div style="color: black; font-size: 1.05rem; font-weight: bold;">
-      基于<span class="rainbow_text" style="font-weight: 900;">MMADS-3B-Chat</span>大模型，
-      系统可针对您的诊疗事项计划作分析，向您提供建议。
-    </div>
-    </el-card>
-    <div v-loading="il_aiAncillaryAnalysisLoading" element-loading-text="AI正在思考中..." element-loading-background="rgba(0, 0, 0, 0.75)">
-    <el-card style="margin-top: 0.75rem; height: 100%;">
-    <template #header>
-      <div class="card-header" style="color: black; font-size: medium; font-weight: bold;">
-        <span>AI智能分析结果</span>
-      </div>
-    </template>
-    <div>
-      <div v-html="il_aiAncillaryAnalysisResultRendered"></div>
-    </div>
-    </el-card>
-    <div style="margin-top: 0.75rem; display: flex; justify-content: flex-end;">
-      <el-button type="primary" @click="il_aiAncillaryAnalysis()">
-        <el-icon><Refresh /></el-icon>&nbsp;重新生成
-      </el-button>
-    </div>
-    </div>
-    </el-scrollbar>
-  </el-dialog>
 
   <el-drawer title="添加诊疗事项" v-model="il_addItemDialogVisible" width="60%">
     <div style="font-size: medium;padding: 0.8rem; margin-bottom: 1.25rem; border-radius: 9px; background-color: rgb(238,238,238);">
@@ -473,7 +420,7 @@ export default
     </el-form>
     <span style="display: flex;justify-content: center;">
       <el-button @click="il_addItemDialogVisible=false">取消</el-button>
-      <el-button type="primary" @click="il_addItem();il_addItemDialogVisible=false">添加</el-button>
+      <el-button type="primary" @click="il_addItem()">添加</el-button>
     </span>
   </el-drawer>
 
@@ -655,6 +602,16 @@ export default
 {
   color: darkblue;
   font-weight: bolder;
+}
+.Aims-Class-Span04.disabled
+{
+  cursor: not-allowed;
+  color: #999999;
+}
+.Aims-Class-Span04.disabled:hover
+{
+  color: #999999;
+  font-weight: normal;
 }
 #Aims-ItemsDiv
 {

@@ -1,0 +1,16 @@
+# 复制此文件并将 path 改为本地 YOLO 格式的数据集目录。
+# 标签编号须与本数据集的 names 对应，此处顺序与项目检测权重一致。
+path: D:/datasets/ChestX-Det10
+train: images/train
+val: images/val
+names:
+  0: Atelectasis
+  1: Calcification
+  2: Consolidation
+  3: Effusion
+  4: Emphysema
+  5: Fibrosis
+  6: Fracture
+  7: Mass
+  8: Nodule
+  9: Pneumothorax

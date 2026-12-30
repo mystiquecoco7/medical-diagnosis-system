@@ -160,16 +160,26 @@ CONDITIONS = (
 )
 
 
-def guideline_options(conclusion, patient_age):
-    diagnosis = re.split(r"[，,；;。.（(\n]", conclusion, maxsplit=1)[0].strip().lower()
-    condition = next((item for item in CONDITIONS if diagnosis in item["terms"]), None)
+def guideline_options(conclusion, patient_age, status=None, standard_condition=""):
+    clauses = [clause.strip().lower() for clause in re.split(r"[，,；;。.（()）\n]", conclusion) if clause.strip()]
+    diagnosis = standard_condition.strip().lower() or (clauses[0] if clauses else "")
+    condition = next((item for item in CONDITIONS if diagnosis in item["terms"] or diagnosis == item["label"].lower()), None)
     if not condition:
         return {"sources": [], "message": "未匹配到适用指南。当前已收录已确认的成人社区获得性肺炎、"
                                            "慢性阻塞性肺疾病（肺气肿）、肺结核，以及疑似肺癌/肺部结节肿块的转诊核对卡，"
                                            "可继续手动填写医师建议。"}
-    if EXCLUSION.search(conclusion) or (UNCERTAIN.search(conclusion) and not condition["uncertain_ok"]):
-        return {"sources": [], "message": f"结论含待排/疑似/排除等不确定表述，指南核对卡仅用于已确认诊断。"
-                                           f"若为{condition['label']}请先明确结论，或继续手动填写医师建议。"}
+    condition_terms = condition["terms"] | {condition["label"].lower()}
+    relevant = [
+        clause for clause in clauses
+        if any(term in clause for term in condition_terms)
+        or re.fullmatch(r"(?:尚未确诊|未确诊|待排|疑似|原因待明确|待明确|待确认|尚待明确|已排除)[。]?", clause)
+    ]
+    uncertain = any(UNCERTAIN.search(clause) or "未确诊" in clause for clause in relevant)
+    excluded = any(EXCLUSION.search(clause) for clause in relevant)
+    if status == "no_abnormality" or excluded or (uncertain and not condition["uncertain_ok"]):
+        return {"sources": [], "message": "诊断文字与可用指南的适用条件可能不符，请核对诊断状态及所选病种。"}
+    if status in ("pending", "awaiting_checks") and not condition["uncertain_ok"]:
+        return {"sources": [], "message": "本次诊断待明确，确认后可查看相应诊疗指南。"}
     if condition["age_rule"]:
         raw_age = str(patient_age or "").strip()
         if not raw_age or raw_age in ("未提供", "待填写", "未知"):

@@ -41,11 +41,14 @@ STATUS_LABELS = {
 }
 BOUNDARY = re.compile(
     r"[。；;!?！？\n]|(?<!\d)\.|\.(?!\d)|但是|然而|但|同时出现|(?<!不)(?<!未)(?<!无)伴有|(?<!未)(?<!不)出现"
-    r"|[，,](?=\s*(?:有|患者|目前|现|已|出现|诉|血氧|体温|心率|脉搏|呼吸频率|SpO2|SpO₂|temperature|heart rate|respiratory rate))|\b(?:but|however|reports?|has|developed|with)\b", re.I
+    r"|[，,](?=\s*(?:有|患者|目前|现|已|出现|诉|血氧|体温|心率|脉搏|呼吸频率|SpO2|SpO₂|temperature|heart rate|respiratory rate|"
+    r"近\s*[\d一二三四五六七八九十]+\s*(?:天|周|月)|偶有|[^，,。；;]{1,12}(?:已持续|已出现)))"
+    r"|\b(?:but|however|reports?|has|developed|with)\b", re.I
 )
-NEGATION = re.compile(r"未见|未出现|未诉|否认|没有|无明显|不伴有|不伴|无|没|\b(?:no|not|denies|denied|without|negative for)\b", re.I)
+NEGATION = re.compile(r"未见|未出现|未诉|从未|否认|没有|无明显|不伴有|不伴|无|没|\b(?:no|not|never|denies|denied|without|negative for)\b", re.I)
 UNCERTAIN = re.compile(r"不能排除|不排除|尚不确定|疑似|怀疑|考虑|可能|待排|\b(?:possible|suspected|cannot exclude|rule out|may have)\b", re.I)
 HISTORY = re.compile(r"既往|曾患|曾有|病史|家族史|\b(?:history of|previous|prior|family history of)\b", re.I)
+FAMILY = re.compile(r"家族史|(?:父亲|母亲|父母|兄弟|姐妹)(?:曾|有|患)|\bfamily history\b", re.I)
 
 
 def mention_status(text, start, end):
@@ -59,7 +62,7 @@ def mention_status(text, start, end):
     ]
     if markers:
         _, finish, status = max(markers, key=lambda item: (item[1], item[1]-item[0]))
-        if not re.search(r"伴随|表现为|自述|主诉|\b(?:experiences?|complains of)\b", clause[finish:], re.I):
+        if not re.search(r"伴随|表现为|自述|主诉|偶有|\b(?:experiences?|complains of)\b", clause[finish:], re.I):
             return status
     if re.search(r"不\s*$", clause):
         return "negated"
@@ -85,8 +88,14 @@ def extract_mentions(text):
                     })
     mentions = []
     for item in sorted(candidates, key=lambda row: (row["start"], -(row["end"] - row["start"]))):
-        if mentions and item["start"] < mentions[-1]["end"]:
+        if any(item["start"] < other["end"] and item["end"] > other["start"] and
+               "location" not in (item["category"], other["category"]) for other in mentions):
             continue
+        clause = BOUNDARY.split(text[:item["start"]])[-1]
+        if FAMILY.search(clause):
+            item["context"] = "family_history"
+            if item["status"] == "mentioned":
+                item["status"] = "historical"
         mentions.append(item)
     return mentions
 
@@ -107,6 +116,16 @@ def extract_measurements(text):
                 "start": match.start(), "end": match.end(),
                 "status": mention_status(text, match.start(), match.end()),
             })
+    for match in re.finditer(r"(?:体温|temperature)\s*[:：]?\s*(\d{2}(?:\.\d+)?)(?![\d.])", text, re.I):
+        if not any(item["key"] == "temperature" and item["start"] <= match.start(1) < item["end"] for item in measurements):
+            measurements.append({"key": "temperature", "label": "体温", "value": match[1],
+                                 "start": match.start(), "end": match.end(), "status": "uncertain",
+                                 "unit_pending": True})
+    for item in measurements:
+        original = text[item["start"]:item["end"]]
+        unit = next(unit for key, _, _, unit in patterns if key == item["key"])
+        item.update(raw=original, unit=None if item.get("unit_pending") else unit,
+                    source="reported_text", observed_at=None)
     return sorted(measurements, key=lambda row: row["start"])
 
 
@@ -122,6 +141,8 @@ class ClinicalTextAnalyzer:
         return {
             "success": bool(text),
             "extracted_vitals": {
+                "parser_version": PARSER_VERSION,
+                "reports_no_discomfort": bool(re.search(r"(?:无明显不适|暂无不适|没有不适|无任何不适|\basymptomatic\b)", text or "", re.I)),
                 "detected_symptoms": symptoms,
                 "symptom_mentions": mentions,
                 "measurements": measurements,
@@ -134,3 +155,4 @@ class ClinicalTextAnalyzer:
                 "advice": "核对主诉原文、现病史及测量记录。"
             },
         }
+PARSER_VERSION = "clinical-text-v2"

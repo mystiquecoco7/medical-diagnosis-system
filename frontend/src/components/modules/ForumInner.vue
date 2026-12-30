@@ -86,7 +86,7 @@ export default
         this.ForumInner_Arr = posts.sort((a, b) => b.postCreateTimeNumber - a.postCreateTimeNumber);
       } catch (error) {
         errHandle(error.response?.data?.detail || error.message);
-        if ([403, 404].includes(error.response?.status)) this.$router.push('/main/Forum');
+        this.$router.replace('/main/Forum');
       } finally {
         this.loading = false;
       }
@@ -226,7 +226,8 @@ export default
       this.ForumInner_Id = forum_id;
     }
     else{
-      errHandle("出错：无法获取论坛编号！");
+      errHandle("出错：无法获取论坛编号！已返回论坛列表。");
+      this.$router.replace('/main/Forum');
       return; 
     }
     await this.fi_loadPage();

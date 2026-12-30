@@ -8,15 +8,14 @@ from PIL import Image
 import numpy as np
 import cv2
 from utils.logger import medical_log
+from utils.project_paths import local_file
 from modules.diagnosis_engine.regional_fusion import resnet_grid
 
 
 class ChestPneumoniaClassifier:
     def __init__(self, model_path: str = None):
         if model_path is None:
-            current_dir = os.path.dirname(os.path.abspath(__file__))
-            project_root = os.path.dirname(os.path.dirname(current_dir))
-            model_path = os.getenv("MMADS_MODEL_PATH") or os.path.join(project_root, "models", "pneumonia_resnet18.pth")
+            model_path = os.getenv("MMADS_MODEL_PATH") or str(local_file("models/pneumonia_resnet18.pth"))
 
         self.model_path = model_path
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")

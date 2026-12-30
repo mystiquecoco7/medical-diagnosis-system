@@ -110,6 +110,8 @@ def build_screening_pdf(snapshot, patient_only=False):
     if publication:
         add("医师确认结论", SECTION)
         add(publication["conclusion"])
+        if publication.get("diagnostic_status_label"):
+            add(publication["diagnostic_status_label"], NOTE)
         explanation = publication.get("patient_explanation", {})
         if explanation.get("summary"):
             add("本次检查说明", SECTION)
@@ -153,7 +155,9 @@ def build_screening_pdf(snapshot, patient_only=False):
     add(f"I1 · ResNet18 肺炎分类参考分数：{report['resnet_score'] or '未分析'}")
     add(f"I2 · 定位结果：{report['lesion_location'] or '未记录'}")
     for card in snapshot["evidence"]:
-        if card.get("region"):
+        if card["id"] in {"S1", "MG1"}:
+            add(f"{card['id']} · {card['title']}：{card['value']}", NOTE)
+        elif card.get("region"):
             add(f"{card['id']} · {card['title']}：{card['value']} · {card['detail']}", NOTE)
     add(report["image_findings"] or "未记录影像表现")
     if snapshot["evidence_warning"]:
@@ -176,7 +180,8 @@ def build_screening_pdf(snapshot, patient_only=False):
             score = row.get("max_confidence")
             score_text = f"，最高定位置信分数 {score:.1%}" if score is not None else ""
             add(f"{row['label']} · {row['relation']}", NOTE)
-            add(f"正式定位 {row['regular_count']} 处{score_text}；低置信候选 {row['candidate_count']} 处；主诉同类表述：{row['text_status']}")
+            add(f"正式定位 {row.get('official_count', '未记录')} 处；待复核 {row.get('tentative_count', '未记录')} 处"
+                f"{score_text}；低置信候选 {row['candidate_count']} 处；主诉同类表述：{row['text_status']}")
             if row.get("context_terms"):
                 add("相关复核线索：" + "、".join(row["context_terms"]))
             if row.get("qualified_context"):

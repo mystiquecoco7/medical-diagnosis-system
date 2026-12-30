@@ -9,11 +9,12 @@ from time import time
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from auth import current_admin, current_doctor, current_patient, current_user
 from care_guidance import guideline_options
 from database import get_db
+from diagnostic_progress import DIAGNOSTIC_STATUS, DiagnosticProgress, append_round, check_round_revision
 from utils.image_reader import ImageValidationError, decode_upload, inspect_upload, make_preview
 
 
@@ -85,6 +86,32 @@ def doctor_patient(conn, doctor_id, patient_id):
     return profile_for(conn, patient_id)
 
 
+def check_patient_identity(snapshot, profile, checked_at=None, *, allow_age_progression=False):
+    conflicts = []
+    known = {"", "未提供", "待填写", "未知"}
+    for field, label in (("full_name", "姓名"), ("sex", "性别"), ("age", "年龄")):
+        observed = str(snapshot.get(field) or "").strip()
+        current = str(profile.get(field) or "").strip()
+        if observed in known or current in known:
+            continue
+        if field == "sex":
+            names = {"0": "男", "1": "女"}
+            observed, current = names.get(observed, observed), names.get(current, current)
+        if field == "age":
+            a = re.fullmatch(r"(\d{1,3})(?:\s*(?:周)?岁)?", observed)
+            b = re.fullmatch(r"(\d{1,3})(?:\s*(?:周)?岁)?", current)
+            if a and b:
+                change = int(b[1]) - int(a[1])
+                days = (datetime.now().date() - datetime.fromtimestamp(checked_at).date()).days if checked_at else 0
+                # Existing identity has already been verified; yearly ages may advance at a birthday.
+                if change == 0 or (allow_age_progression and days > 0 and 0 < change <= days // 365 + 1):
+                    continue
+        if observed != current:
+            conflicts.append(label)
+    if conflicts:
+        raise HTTPException(409, "检查资料与患者档案不一致（" + "、".join(conflicts) + "），请核对患者身份及检查时资料")
+
+
 def known_patients(conn, doctor_id, query="", limit=30):
     rows = conn.execute(f"""
         WITH checks AS (
@@ -154,7 +181,10 @@ def save_account(conn, user_id, role, account):
         values['age'] = int(age) if age else 0
     if 'contact' in values:
         contact = values['contact'].strip().lower()
-        if contact and not re.fullmatch(r'(?:[^\s@]+@[^\s@]+\.[^\s@]+|\+?[0-9]{6,20})', contact):
+        # 历史数据可能不符合当前格式（如管理员账号原值 "222"）：原样保留时跳过格式校验，只有修改时才强制校验
+        original = conn.execute('SELECT user_contact FROM users WHERE user_id=?', (user_id,)).fetchone()
+        original_contact = ((original['user_contact'] if original else '') or '').strip().lower()
+        if contact and contact != original_contact and not re.fullmatch(r'(?:[^\s@]+@[^\s@]+\.[^\s@]+|\+?[0-9]{6,20})', contact):
             raise HTTPException(422, '请输入有效的邮箱或联系电话')
         values['contact'] = contact
     updates = {mapping[key]: (value.strip() if isinstance(value, str) else value) for key, value in values.items() if key in mapping}
@@ -487,9 +517,17 @@ def list_requests(viewer=Depends(current_user)):
             LEFT JOIN doctor_profiles dp ON dp.doctor_id=r.doctor_id
             LEFT JOIN patient_links l ON l.doctor_id=r.doctor_id AND l.patient_id=r.patient_id
             WHERE r.{column}=? ORDER BY r.created_at DESC LIMIT 100""", (viewer["user_id"],)).fetchall()
+    def request_patient_name(raw):
+        try:
+            profile = json.loads(raw) if raw else {}
+        except (TypeError, ValueError):
+            profile = {}
+        name = profile.get("full_name") if isinstance(profile, dict) else ""
+        return str(name or "").strip()
+
     return {"code": 0, "data": [
         {**{key: row[key] for key in row.keys() if key != "profile_json"},
-         "patient_name": json.loads(row["profile_json"])["full_name"]} for row in rows
+         "patient_name": request_patient_name(row["profile_json"])} for row in rows
     ]}
 
 
@@ -508,8 +546,11 @@ def get_request(request_id: str, viewer=Depends(current_doctor)):
         if row["state"] != "submitted":
             raise HTTPException(409, "检查请求已处理或撤回")
         doctor_patient(conn, viewer["user_id"], row["patient_id"])
+        current = profile_for(conn, row["patient_id"])
+        submitted = json.loads(row["profile_json"])
+        profile = {**current, **{key: submitted.get(key) or current[key] for key in ("full_name", "sex", "age")}}
         return {"code": 0, "data": {
-            "request_id": request_id, "patient": profile_for(conn, row['patient_id']),
+            "request_id": request_id, "patient": profile,
             "complaint": row["complaint"], "imageBase64": row["image_payload"],
         }}
 
@@ -552,11 +593,13 @@ def allow_cloud(conn, report_id, doctor_id):
 
 
 def publication_metadata(row):
+    explanation = json.loads(row["patient_explanation"])
     return {
         "version": row["version"], "patient_id": row["patient_id"], "doctor_id": row["doctor_id"],
         "conclusion": row["conclusion"], "advice": row["advice"],
         "guideline_sources": json.loads(row["guideline_sources"]),
-        "patient_explanation": json.loads(row["patient_explanation"]),
+        "patient_explanation": explanation,
+        "diagnostic_status_label": DIAGNOSTIC_STATUS.get(explanation.get("status"), ""),
         "published_at": datetime.fromtimestamp(row["published_at"]).strftime("%Y-%m-%d %H:%M:%S"),
     }
 
@@ -572,14 +615,17 @@ def publication_snapshot(row):
 
 
 def care_draft(conn, report_id, version, age):
-    row = conn.execute("""SELECT conclusion FROM diagnosis_care_drafts
+    row = conn.execute("""SELECT conclusion, diagnostic_status, standard_condition FROM diagnosis_care_drafts
         WHERE report_id=? AND report_version=?""", (report_id, version)).fetchone()
     if row:
-        return {"conclusion": row["conclusion"], **guideline_options(row["conclusion"], age)}
+        options = guideline_options(row["conclusion"], age, row["diagnostic_status"], row["standard_condition"])
+        return {"conclusion": row["conclusion"], **options,
+                **({"status": row["diagnostic_status"], "standard_condition": row["standard_condition"]}
+                   if row["diagnostic_status"] else {})}
     return None
 
 
-def confirm_care_diagnosis(conn, report_id, doctor_id, conclusion, expected_version):
+def confirm_care_diagnosis(conn, report_id, doctor_id, conclusion, expected_version, status=None, standard_condition=""):
     row = conn.execute("SELECT draft_content, patient_age FROM diagnosis_reports WHERE report_id=? AND user_id=?",
                        (report_id, doctor_id)).fetchone()
     if not row:
@@ -590,12 +636,13 @@ def confirm_care_diagnosis(conn, report_id, doctor_id, conclusion, expected_vers
     version = previous["version"] if previous else 0
     if version != expected_version:
         raise HTTPException(409, "报告已有新版本，请重新打开后复核")
-    result = guideline_options(conclusion, row["patient_age"])
-    conn.execute("""INSERT INTO diagnosis_care_drafts (report_id, report_version, conclusion)
-        VALUES (?, ?, ?) ON CONFLICT(report_id) DO UPDATE SET report_version=excluded.report_version,
-        conclusion=excluded.conclusion""", (report_id, version, conclusion))
+    conn.execute("""INSERT INTO diagnosis_care_drafts
+        (report_id, report_version, conclusion, diagnostic_status, standard_condition)
+        VALUES (?, ?, ?, ?, ?) ON CONFLICT(report_id) DO UPDATE SET report_version=excluded.report_version,
+        conclusion=excluded.conclusion, diagnostic_status=excluded.diagnostic_status,
+        standard_condition=excluded.standard_condition""", (report_id, version, conclusion, status, standard_condition))
     audit(conn, doctor_id, "care_diagnosis_confirmed", report_id)
-    return {"conclusion": conclusion, **result}
+    return care_draft(conn, report_id, version, row["patient_age"])
 
 
 def publish_report(conn, snapshot, data, doctor_id):
@@ -605,6 +652,16 @@ def publish_report(conn, snapshot, data, doctor_id):
     patient_id = data.get("patientId", "")
     temporary = data.get("temporary") is True
     conclusion, advice = data.get("conclusion"), data.get("advice")
+    progress = None
+    followup = ""
+    if "progress" in data:
+        try:
+            progress = DiagnosticProgress.model_validate(data["progress"])
+        except ValidationError as exc:
+            raise HTTPException(422, "诊断进度格式无效") from exc
+        followup = data.get("followup", "")
+        if not isinstance(followup, str) or len(followup) > 2000:
+            raise HTTPException(422, "检查结果或病情变化最多2000字")
     if not isinstance(patient_id, str) or (temporary == bool(patient_id.strip())):
         raise HTTPException(422, "请选择关联患者或按临时就诊出具报告")
     if not isinstance(conclusion, str) or not conclusion.strip() or len(conclusion) > 4000:
@@ -616,7 +673,9 @@ def publish_report(conn, snapshot, data, doctor_id):
         raise HTTPException(422, "患者说明与诊断方向各最多4000字")
     explanation = {key: value.strip() for key, value in explanation.items()}
     # 患者版文案质量门槛：结论、医师建议、患者说明、诊断方向均不得为纯敷衍词
-    if is_meaningless_text(conclusion):
+    explicitly_normal = (progress and progress.status == "no_abnormality"
+                         and conclusion.strip().rstrip("。") in {"正常", "未见异常", "未发现异常"})
+    if is_meaningless_text(conclusion) and not explicitly_normal:
         raise HTTPException(422, "医师确认结论不能为「好/很好/可以」等无信息量内容，请填写具体临床结论")
     if advice.strip() and is_meaningless_text(advice):
         raise HTTPException(422, "医师建议不能为无信息量内容，请补充具体就诊或复核建议")
@@ -632,11 +691,26 @@ def publish_report(conn, snapshot, data, doctor_id):
     current_version = previous["version"] if previous else 0
     if data.get("expectedVersion", 0) != current_version:
         raise HTTPException(409, "报告已有新版本，请重新打开后复核")
+    check_round_revision(conn, report_id, progress.revision if progress else 0)
+    if progress:
+        saved_assessment = care_draft(conn, report_id, current_version, report["patient_age"])
+        if (not saved_assessment or saved_assessment["conclusion"] != conclusion.strip() or
+            saved_assessment.get("status", progress.status) != progress.status):
+            raise HTTPException(409, "请先保存本次医师评估，再发布报告")
+        explanation["status"] = progress.status
     bound_patient = assigned or (previous["patient_id"] if previous else "")
     if bound_patient and bound_patient != patient_id:
         raise HTTPException(409, "患者身份与报告不一致")
-    if patient and report["patient_name"] not in ("", "待填写", "未提供") and report["patient_name"].strip() != patient["full_name"]:
-        raise HTTPException(409, "报告姓名与患者档案不一致")
+    if patient:
+        original = conn.execute("SELECT created_at FROM diagnosis_reports WHERE report_id=?", (report_id,)).fetchone()
+        if request := conn.execute("SELECT patient_id, profile_json, created_at FROM screening_requests WHERE report_id=?",
+                                   (report_id,)).fetchone():
+            if request["patient_id"] != patient_id:
+                raise HTTPException(409, "检查请求与报告患者编号不一致")
+            check_patient_identity(json.loads(request["profile_json"]), patient, request["created_at"],
+                                   allow_age_progression=True)
+        check_patient_identity({"full_name": report["patient_name"], "sex": report["patient_sex"], "age": report["patient_age"]},
+                               patient, original["created_at"], allow_age_progression=bool(bound_patient))
     source_ids = data.get("guidelineSourceIds", [])
     if not isinstance(source_ids, list) or len(source_ids) > 3 or not all(isinstance(x, str) for x in source_ids):
         raise HTTPException(422, "指南引用无效")
@@ -662,11 +736,18 @@ def publish_report(conn, snapshot, data, doctor_id):
     patient_name = patient["full_name"] if patient else (report["patient_name"] or "临时就诊")
     snapshot["report_data"]["patient_name"] = patient_name
     snapshot.pop("care_draft", None)
+    snapshot.pop("diagnostic_rounds", None)
     final_content = (
         f"# 医师复核报告（第 {version} 版）\n\n"
         f"患者：{patient_name}\n\n报告编号：{report_id}\n\n"
         f"## 医师确认结论\n{conclusion.strip()}"
     )
+    if progress:
+        final_content += f"\n\n诊断状态：{DIAGNOSTIC_STATUS[progress.status]}"
+        record = append_round(conn, report_id, current_version, progress, conclusion=conclusion,
+                              followup=followup, patient_text={**explanation, "advice": advice.strip()},
+                              source="publication", actor_id=doctor_id)
+        snapshot["published_diagnostic_revision"] = record["revision"]
     for field, title in (("summary", "本次情况说明"), ("directions", "诊断方向与待确认事项")):
         if explanation[field]:
             final_content += f"\n\n## {title}\n{explanation[field]}"
@@ -691,7 +772,9 @@ def publish_report(conn, snapshot, data, doctor_id):
     conn.execute("DELETE FROM diagnosis_care_drafts WHERE report_id=?", (report_id,))
     audit(conn, doctor_id, "report_published", f"{report_id}:v{version}")
     return {"code": 0, "medrecId": medrec_id, "version": version, "guideline_sources": sources,
-            "patient_explanation": explanation, "msg": "临时就诊报告已出具，可导出患者版 PDF" if temporary else "医师报告已发布并关联病历"}
+            "diagnostic_status_label": DIAGNOSTIC_STATUS[progress.status] if progress else "",
+            **({"round": record} if progress else {}),
+            "patient_explanation": explanation, "msg": "临时就诊报告已出具（未关联患者，患者端不可见）" if temporary else "医师报告已发布并关联病历"}
 
 
 @router.get("/published")

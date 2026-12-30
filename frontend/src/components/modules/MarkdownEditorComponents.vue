@@ -19,6 +19,7 @@
     <!-- Editor and Preview -->
     <div class="editor-preview">
       <textarea
+        ref="editorRef"
         v-model="markdownContent"
         @input="updateValue"
         class="editor"
@@ -54,6 +55,7 @@ export default defineComponent({
   emits: ['update:modelValue'],
   setup(props, { emit }) {
     const markdownContent = ref(props.modelValue.md || '');
+    const editorRef = ref(null);
 
     const renderedHtml = computed(() => {
       return marked.parse(markdownContent.value);
@@ -78,9 +80,10 @@ export default defineComponent({
     }, { deep: true });
 
     function applyFormat(type) {
-      const textarea = document.querySelector('textarea');
-      const start = textarea.selectionStart;
-      const end = textarea.selectionEnd;
+      const textarea = editorRef.value;
+      if (!textarea) return;
+      const start = textarea.selectionStart ?? 0;
+      const end = textarea.selectionEnd ?? 0;
       const selected = markdownContent.value.slice(start, end);
       let insert;
       switch (type) {
@@ -128,6 +131,7 @@ export default defineComponent({
     }
 
     return {
+      editorRef,
       markdownContent,
       sanitizedHtml,
       applyFormat,

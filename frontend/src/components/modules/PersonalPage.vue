@@ -3,12 +3,11 @@
 <!-- 创建日期：2025年02月09日 -->
 <!-- 修改日期：2025年03月02日 -->
 <script>
-import { errHandle, msgHandle, writeImgDataFunc, convertTime, openNewTab } from "@/utils/tools";
+import { errHandle, msgHandle, writeImgDataFunc } from "@/utils/tools";
 import { logout, getCookie,
-  getMailList, getMailList_Reverse, addMailItem, modifyUserAvatar,
-  modifyUserPassword, deleteMailItem, getUserAvatar, getUserInfo } from "@/api/api";
+  modifyUserAvatar, modifyUserPassword, getUserAvatar, getUserInfo } from "@/api/api";
 import "@/assets/css/file_input.css";
-import { Delete } from '@element-plus/icons-vue'
+
 
 
 export default
@@ -38,17 +37,10 @@ export default
         userImportantInfoPermission:-1, // 1=仅自己可见；0=公开；-1=正在加载
         userAvatar:'/images/null_avatar.jpg',
         userRegisterTime:0,
-        loading:true,  // 临时先改成未加载状态
+        loading:true,  // 页面数据加载状态
+        loadError:'',  // 读取用户信息失败时的提示文案
         passwordFormVisible:false,  // 修改密码弹窗打开状态
         avatarFormVisible:false,  // 修改头像弹窗打开状态
-        mailFormVisible:false,  // 查看留言弹窗打开状态
-        mailToOtherFormVisible:false,  // 给TA留言弹窗打开状态
-        mailFormLoading:false,  // 留言表单加载状态
-        mailToLoading:false,  // 给TA留言表单加载状态
-        mailFormArray:[],  // 接收到的留言数据
-        mailToArray:[],  // 发送的留言数据
-        mailActiveName:'', 
-        mailSendContent:'',  // 发送的留言内容
         InfoForm:{  // 待修改信息的各项数据
           userAvatar:'',
           user_input_old_password:'',
@@ -57,10 +49,6 @@ export default
           PersonalPage_el_avatar_01_src:''
           }
         }
-    },
-    components: 
-    {
-      "Delete":Delete
     },
     computed: {
       userName_text() {
@@ -124,6 +112,8 @@ export default
       {
         loadPage(){
           this.userId=getCookie('userId');
+          this.loadError='';
+          this.loading=true;
           const aimUserId=this.$route.query.userId;
           if(aimUserId===null||aimUserId===undefined){
             this.aimUserId=this.userId;
@@ -135,35 +125,40 @@ export default
           getUserInfo(this.aimUserId).then(res=>{
             // console.log(res.data);
             if(res.data.code!==0){
+              this.loadError = res.data.msg || '读取用户信息失败，该用户可能不存在或已注销。';
               errHandle('警告：读取用户基本信息错误。');
-            }
-            else {
-              this.userName=res.data.userInfo.userName;
-              this.displayName=res.data.userInfo.displayName || this.userName;
-              this.clinicalProfile=res.data.userInfo.clinicalProfile || {};
-              this.userRole = res.data.userInfo.role;
-              this.userType = {patient: 0, doctor: 1, admin: 2}[this.userRole] ?? -1;
-              const sex = res.data.userInfo.userSex;
-              this.userSex = sex ?? -1;
-              this.userAge = res.data.userInfo.userAge ?? -1;
-              this.userFrom = res.data.userInfo.userFrom ?? '';
-              this.userContact = res.data.userInfo.userContact ?? '';
-              this.userDescription=res.data.userInfo.userDescription;
-              this.userImportantInfo = res.data.userInfo.userImportantInfo ?? '';
-              this.userRegisterTime=parseInt(res.data.userInfo.userRegisterTime);
-              this.userSexPermission=parseInt(res.data.userInfo.userSexPermission);
-              this.userAgePermission=parseInt(res.data.userInfo.userAgePermission);
-              this.userFromPermission=parseInt(res.data.userInfo.userFromPermission);
-              this.userContactPermission=parseInt(res.data.userInfo.userContactPermission);
-              this.userDepartment = res.data.userInfo.department || ''; 
-              this.userImportantInfoPermission=parseInt(res.data.userInfo.userImportantInfoPermission);
-              getUserAvatar(this.aimUserId).then(res=>{
-                this.userAvatar=res.data.userAvatar;
-                this.InfoForm.userAvatar=this.userAvatar;
-                this.InfoForm.PersonalPage_el_avatar_01_src=this.InfoForm.userAvatar;
-              });
               this.loading=false;
+              return;
             }
+            this.userName=res.data.userInfo.userName;
+            this.displayName=res.data.userInfo.displayName || this.userName;
+            this.clinicalProfile=res.data.userInfo.clinicalProfile || {};
+            this.userRole = res.data.userInfo.role;
+            this.userType = {patient: 0, doctor: 1, admin: 2}[this.userRole] ?? -1;
+            const sex = res.data.userInfo.userSex;
+            this.userSex = sex ?? -1;
+            this.userAge = res.data.userInfo.userAge ?? -1;
+            this.userFrom = res.data.userInfo.userFrom ?? '';
+            this.userContact = res.data.userInfo.userContact ?? '';
+            this.userDescription=res.data.userInfo.userDescription;
+            this.userImportantInfo = res.data.userInfo.userImportantInfo ?? '';
+            this.userRegisterTime=parseInt(res.data.userInfo.userRegisterTime);
+            this.userSexPermission=parseInt(res.data.userInfo.userSexPermission);
+            this.userAgePermission=parseInt(res.data.userInfo.userAgePermission);
+            this.userFromPermission=parseInt(res.data.userInfo.userFromPermission);
+            this.userContactPermission=parseInt(res.data.userInfo.userContactPermission);
+            this.userDepartment = res.data.userInfo.department || ''; 
+            this.userImportantInfoPermission=parseInt(res.data.userInfo.userImportantInfoPermission);
+            getUserAvatar(this.aimUserId).then(res=>{
+              this.userAvatar=res.data.userAvatar || '/images/null_avatar.jpg';
+              this.InfoForm.userAvatar=this.userAvatar;
+              this.InfoForm.PersonalPage_el_avatar_01_src=this.InfoForm.userAvatar;
+            }).catch(()=>{});
+            this.loading=false;
+          }).catch(()=>{
+            this.loadError = '读取用户信息失败，请检查网络后重试。';
+            errHandle('警告：读取用户基本信息错误。');
+            this.loading=false;
           });
         },
         ppChangeImgDataFunc(){
@@ -226,136 +221,6 @@ export default
             errHandle('操作失败：'+res);
           });
         },
-        conTime(time){
-          return convertTime(time);
-        }, 
-        getMailFromInfo(){
-          // 获取发给我的留言
-          getMailList().then(async (res)=>{
-            if(res.data.code!==0){
-              errHandle('警告：读取留言列表错误。');
-            }
-            else {
-              // console.log(res.data);
-              const tempArray=res.data.mailList;
-              this.mailFormLoading = true;
-              for (const tempArray_item of tempArray) {
-                const mailFromUserId = parseInt(tempArray_item.mailFromUserId);
-                const res2 = await getUserInfo(mailFromUserId);
-                  if(res2.data.code!==0){
-                    errHandle('警告：读取用户基本信息错误。');
-                  }
-                  else {
-                    getUserAvatar(mailFromUserId).then(res3=>{
-                      if(res3.data.code!==0){
-                        errHandle('警告：读取用户头像错误。');
-                      }
-                      else {
-                        var mailFromUserAvatar=res3.data.userAvatar;
-                        const mailFromUserName=res2.data.userInfo.userName;
-                        const mailItemContent=tempArray_item.mailItemContent;
-                        const mailItemSendTime=tempArray_item.mailItemSendTime;
-                        const mailItemFromUserType_number=res2.data.userInfo.userType;
-                        var mailItemFromUserDescription=res2.data.userInfo.userDescription;
-                        mailItemFromUserDescription = mailItemFromUserDescription.length > 18 ? `${mailItemFromUserDescription.slice(0, 18)}...` : mailItemFromUserDescription;
-                        var mailItemFromUserType = "<未公开>"
-                        if (mailItemFromUserType_number == 0){
-                          mailItemFromUserType = "患者";
-                        }
-                        else if (mailItemFromUserType_number == 1){
-                          mailItemFromUserType = "医师";
-                        }
-                        else if (mailItemFromUserType_number == 2){
-                          mailItemFromUserType = "其他人员";
-                        }
-                        this.mailFormArray.push({
-                          mailFromUserId:mailFromUserId,
-                          mailFromUserName:mailFromUserName,
-                          mailFromUserAvatar:mailFromUserAvatar,
-                          mailItemContent:mailItemContent,
-                          mailItemSendTime:mailItemSendTime,
-                          mailItemFromUserType:mailItemFromUserType,
-                          mailItemFromUserDescription:mailItemFromUserDescription
-                        });
-                        this.mailFormArray.sort((a, b) => {
-                          return b.mailItemSendTime - a.mailItemSendTime;
-                        });
-                    }});
-                  }
-              };
-              this.mailFormLoading = false;
-            }
-          });
-        },
-        getMailToInfo(){
-          // 获取发给我的留言
-          this.mailToArray=[];
-          getMailList_Reverse().then(async (res)=>{
-            if(res.data.code!==0){
-              errHandle('警告：读取留言列表错误。');
-            }
-            else {
-              const tempArray=res.data.mailList;
-              this.mailToLoading = true;
-              for (const tempArray_item of tempArray) {
-                const mailFromUserId = parseInt(tempArray_item.mailToUserId); // 注意这里是mailToUserId，只改这一处，其他的都不用改了
-                const res2 = await getUserInfo(mailFromUserId)
-                  if(res2.data.code!==0){
-                    errHandle('警告：读取用户基本信息错误。');
-                  }
-                  else {
-                    getUserAvatar(mailFromUserId).then(res3=>{
-                      if(res3.data.code!==0){
-                        errHandle('警告：读取用户头像错误。');
-                      }
-                      else {
-                        var mailFromUserAvatar=res3.data.userAvatar;
-                        const mailFromUserName=res2.data.userInfo.userName;
-                        const mailItemContent=tempArray_item.mailItemContent;
-                        const mailItemSendTime=tempArray_item.mailItemSendTime;
-                        const mailItemFromUserType_number=res2.data.userInfo.userType;
-                        const mailItemId=tempArray_item.mailItemId;
-                        var mailItemFromUserDescription=res2.data.userInfo.userDescription;
-                        mailItemFromUserDescription = mailItemFromUserDescription.length > 18 ? `${mailItemFromUserDescription.slice(0, 18)}...` : mailItemFromUserDescription;
-                        var mailItemFromUserType = "<未公开>"
-                        if (mailItemFromUserType_number == 0){
-                          mailItemFromUserType = "患者";
-                        }
-                        else if (mailItemFromUserType_number == 1){
-                          mailItemFromUserType = "医师";
-                        }
-                        else if (mailItemFromUserType_number == 2){
-                          mailItemFromUserType = "其他人员";
-                        }
-                        this.mailToArray.push({
-                          mailItemId:mailItemId,
-                          mailFromUserId:mailFromUserId,
-                          mailFromUserName:mailFromUserName,
-                          mailFromUserAvatar:mailFromUserAvatar,
-                          mailItemContent:mailItemContent,
-                          mailItemSendTime:mailItemSendTime,
-                          mailItemFromUserType:mailItemFromUserType,
-                          mailItemFromUserDescription:mailItemFromUserDescription
-                        });
-                        this.mailToArray.sort((a, b) => {
-                          return b.mailItemSendTime - a.mailItemSendTime;
-                        });
-                    }});
-                  }
-              };
-              this.mailToLoading = false;
-            }
-          });
-        },
-        pp_openNewTab(url){
-          openNewTab(url);
-        },
-        getMailFromInfo_close(){
-          this.mailFormArray=[];  // 关闭留言窗时清空数组
-        },
-        getMailToInfo_close(){
-          this.mailToArray=[];  // 关闭留言窗时清空数组
-        },
         async LogOut(){
           try {
             await logout();
@@ -364,50 +229,6 @@ export default
           } finally {
             this.$router.replace('/Login');
           }
-        },
-        mailTabChange(){
-          if(this.mailActiveName==='ToMe'){
-            this.getMailFromInfo_close();
-            this.getMailFromInfo();
-            this.getMailToInfo_close();
-          }
-          else{
-            this.getMailToInfo_close();
-            this.getMailToInfo();
-            this.getMailFromInfo_close();
-          }
-        },
-        deleteMailItem(mailId){
-          deleteMailItem(mailId).then(res=>{
-            if(res.data.code!==0){
-              errHandle('警告：删除留言错误。');
-            }
-            else {
-              msgHandle('成功删除留言').then(res=>{
-                this.getMailToInfo_close();
-                this.getMailToInfo();
-                return;
-              });
-            }
-          });
-        },
-        sendMailToOther(){
-          if(this.mailSendContent===''||this.mailSendContent==null){
-            errHandle('发送失败：您必须填写留言内容');
-            return;
-          }
-          addMailItem(this.mailSendContent, this.aimUserId).then(res=>{
-            if(res.data.code!==0){
-              errHandle('发送失败：'+res.data.msg);
-              return;
-            }
-            msgHandle('成功发送留言').then(res=>{
-              this.mailSendContent='';
-              return;
-            });
-          }).catch(res=>{
-            errHandle('发送失败：'+res);
-          });  
         }
       },
   mounted()
@@ -424,7 +245,7 @@ export default
             <el-image id="PersonalPage-Image01" :src="userAvatar" :preview-src-list="[userAvatar]"></el-image>
           </div>
           <div id="PersonalPage-Div03">
-            <el-card shadow="always" id="PersonalPage-Card01"> {{ userName_text }}的个人名片 </el-card>
+            <el-card shadow="always" id="PersonalPage-Card01"> {{ loadError ? '该用户' : userName_text }}的个人名片 </el-card>
           </div>
         </div>
         <div id="PersonalPage-Div04">
@@ -432,13 +253,16 @@ export default
             <template #header>
               <div class="card-header">
                 <span style="font-size: large;"><b>用户个人信息清单</b></span>&nbsp;&nbsp;
-                <span style="font-size: small;">注册时间：{{ userRegisterTime_text }}</span>&nbsp;&nbsp;
-                <el-button type="primary" plain @click="$router.push({name:'AccountSetup',query:{from:'personal'}})" v-if="this.userId===this.aimUserId">
+                <span style="font-size: small;" v-if="!loadError">注册时间：{{ userRegisterTime_text }}</span>&nbsp;&nbsp;
+                <el-button type="primary" plain @click="$router.push({name:'AccountSetup',query:{from:'personal'}})" v-if="!loadError && this.userId===this.aimUserId">
                   编辑完整资料
                 </el-button>
               </div>
             </template>
-          <div style="overflow-y: auto; height: 45vh;">
+          <el-empty v-if="loadError" :description="loadError">
+            <el-button type="primary" @click="loadPage()">重新加载</el-button>
+          </el-empty>
+          <div v-else style="overflow-y: auto; height: 45vh;">
             <div class="PersonalPage-TableItem">
               <div style="flex-grow: 1;font-weight: bolder;">姓名</div>
               <div style="flex-grow: 1;width: 50%;text-align: left;">{{userName_text}}</div>
@@ -539,112 +363,7 @@ export default
         </span>
       </el-dialog>
 
-      <el-drawer v-model="mailFormVisible" title="留言查看" style="min-width: 16rem;font-size: large;font-family: noto;" @opened="this.mailActiveName='ToMe';mailTabChange();">
-        <el-tabs v-model="mailActiveName" class="demo-tabs" style="height: 100%;" @tab-change="mailTabChange()">
-          <el-tab-pane label="发给我的留言" name="ToMe" v-loading="this.mailToLoading" element-loading-text="加载中..." element-loading-background="rgba(0, 0, 0, 0.2)">
-            <div style="display: flex;flex-direction: column;align-items: flex-start;height: 100%;overflow-y: auto; overflow-x: hidden;">
-              <div v-for="item in mailFormArray" class="mail-item-subdiv">
-                <div style="display: flex;align-items: center; margin-left: 0.25rem;">
-                  <el-avatar :src="item.mailFromUserAvatar" size="small" style="cursor: pointer;"></el-avatar>
-                  <div style="font-size: medium;margin-left: 0.4rem;font-weight: bold;cursor: pointer;" @click="pp_openNewTab('/main/PersonalPage?userId='+item.mailFromUserId)">
-                  
-                    <el-popover placement="right" width="auto" trigger="hover">
-                      <template #reference>
-                        {{item.mailFromUserName}}
-                      </template>
-                      <div style="display: flex;">
-                        <el-avatar :src="item.mailFromUserAvatar" size="medium" style="cursor: pointer;"></el-avatar>
-                        <div style="margin-left: 0.5rem;">
-                          <div style="font-weight: bold;">{{item.mailFromUserName}}</div>
-                          <div>类型：{{item.mailItemFromUserType}}</div>
-                        </div>
-                      </div>
-                      <div style="margin-top: 0.5rem;">
-                        用户描述：{{item.mailItemFromUserDescription}}
-                      </div>
-                    </el-popover>
-
-                  </div>
-                </div>
-                <div style="margin: 0.75rem 0.25rem 0rem 0.25rem;">
-                  {{ item.mailItemContent }}
-                </div>
-                <div style="text-align: right;">
-                  <span style="font-size: small;">🕗{{ this.conTime(item.mailItemSendTime * 1000) }}</span>
-                </div>
-                <el-divider style="margin: 10px;"></el-divider>           
-              </div>
-            </div>
-          </el-tab-pane>
-          <el-tab-pane label="我发送的留言" name="FromMe" v-loading="this.mailFromLoading" element-loading-text="加载中..." element-loading-background="rgba(0, 0, 0, 0.2)">
-            <div style="display: flex;flex-direction: column;align-items: flex-start;height: 100%;overflow-y: auto; overflow-x: hidden;">
-              <div v-for="item in mailToArray" class="mail-item-subdiv">
-                <div style="display: flex;align-items: center; margin-left: 0.25rem;">
-                  <el-avatar :src="item.mailFromUserAvatar" size="small" style="cursor: pointer;"></el-avatar>
-                  <div style="font-size: medium;margin-left: 0.4rem;font-weight: bold;cursor: pointer;" @click="pp_openNewTab('/main/PersonalPage?userId='+item.mailFromUserId)">
-                  
-                    <el-popover placement="right" width="auto" trigger="hover">
-                      <template #reference>
-                        发给：{{ item.mailFromUserName }}
-                      </template>
-                      <div style="display: flex;">
-                        <el-avatar :src="item.mailFromUserAvatar" size="medium" style="cursor: pointer;"></el-avatar>
-                        <div style="margin-left: 0.5rem;">
-                          <div style="font-weight: bold;">{{ item.mailFromUserName }}</div>
-                          <div>类型：{{ item.mailItemFromUserType }}</div>
-                        </div>
-                      </div>
-                      <div style="margin-top: 0.5rem;">
-                        用户描述：{{ item.mailItemFromUserDescription }}
-                      </div>
-                    </el-popover>
-
-                  </div>
-                </div>
-                <div style="margin: 0.75rem 0.25rem 0rem 0.25rem;">
-                  {{ item.mailItemContent }}
-                </div>
-                <div style="text-align: right;">
-                  <span style="font-size: small;">🕗{{ this.conTime(item.mailItemSendTime * 1000) }}</span>&nbsp;
-                  <el-popconfirm title="您确定删除吗？" @confirm="deleteMailItem(item.mailItemId)" @cancel="">
-                    <template #reference>
-                      <el-icon size="small" color="red" style="cursor: pointer; font-weight: bold;">
-                        <Delete />
-                      </el-icon>
-                    </template>
-                  </el-popconfirm>
-                </div>
-                <el-divider style="margin: 10px;"></el-divider>           
-              </div>
-            </div>
-
-          </el-tab-pane>
-        </el-tabs>
-      </el-drawer>
-
-      <el-drawer v-model="mailToOtherFormVisible" title="给TA留言" style="min-width: 16rem;font-family: noto;font-size: large;">
-        <el-card>
-          <template #header>
-            <div class="card-header" style="text-align: left;">
-              <span>请写下给 <b>{{ userName }}</b> 的留言：</span>
-            </div>
-          </template>
-          <div>
-            <el-input v-model="mailSendContent" clearable placeholder="请输入留言" type="textarea" style="font-family: noto;" :rows="4"></el-input>
-          </div>
-          <div style="margin-top: 1rem;text-align: left;font-size: small;color: brown;">
-            请文明用语，不得发送非法言论，不得频繁发送骚扰内容，平台将严查此类行为。
-          </div>
-        </el-card>
-        <div style="margin-top: 1rem; text-align: right; width: 96%;">
-          <el-button @click="mailToOtherFormVisible=false;mailSendContent='';">取消</el-button>
-          <el-button type="primary" @click="sendMailToOther();">发送</el-button>
-        </div>
-      </el-drawer>
-
-
-
-    </div>
+     </div>
 </template>
 <style scoped>
 @font-face

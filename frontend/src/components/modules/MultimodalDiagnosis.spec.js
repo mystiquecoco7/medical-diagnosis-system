@@ -246,9 +246,11 @@ describe('diagnosis image intake', () => {
     associateDiagnosisReport.mockResolvedValue({data:{code:0,version:1,medrecId:'mr-1',guideline_sources:[source]}});
     view = render();
     await flushPromises();
-    await view.setData({md_reportData:{report_id:'report-1'}, linkPatientId:'p-1', doctorConclusion:'社区获得性肺炎'});
+    await view.setData({md_reportData:{report_id:'report-1'}, linkPatientId:'p-1', doctorConclusion:'社区获得性肺炎',
+      diagnosticStatus:'confirmed'});
     await view.vm.saveCareDiagnosis();
-    expect(confirmDiagnosisGuidance).toHaveBeenCalledWith('report-1', '社区获得性肺炎', 0);
+    expect(confirmDiagnosisGuidance).toHaveBeenCalledWith('report-1', '社区获得性肺炎', 0,
+      expect.objectContaining({diagnosticStatus:'confirmed'}));
     view.vm.addGuideline(source);
     view.vm.addGuideline(source);
     expect(view.vm.doctorAdvice).toBe(source.draft);
@@ -308,5 +310,47 @@ describe('diagnosis image intake', () => {
     }));
     expect(view.vm.linkedRecord).toBeNull();
     expect(view.vm.publication.version).toBe(1);
+  });
+
+  it('keeps physician decisions separate from AI suggestions and switches to final advice', async () => {
+    view = render();
+    await flushPromises();
+    await view.setData({savedReviews:{deep:{results:[{role:'诊疗建议拟定', status:'completed',
+      differential:[{title:'甲'}, {title:'乙'}], patient_summary:'初步建议'}]}}});
+    view.vm.directionOptions.forEach(view.vm.addDiagnosticDirection);
+    expect(view.vm.selectedDirections.map(d => d.decision)).toEqual(['undecided','undecided']);
+    expect(view.vm.directionOptions).toHaveLength(0);
+    view.vm.selectedDirections[1].decision = 'deferred';
+    view.vm.addFollowupCheck();
+    Object.assign(view.vm.followupChecks[0], {title:'检查', status:'completed', result:'新结果'});
+    expect(view.vm.getProgressPayload().intent).toBe('reassess');
+    expect(view.vm.canImportPatientDraft).toBe(false);
+    await view.setData({diagnosticStatus:'confirmed'});
+    expect(view.vm.getProgressPayload().intent).toBe('report');
+    expect(view.vm.diagnosticActionLabel).toContain('确诊');
+    await view.setData({diagnosticStatus:'no_abnormality', standardCondition:'肺炎'});
+    view.vm.changeDiagnosticStatus();
+    expect(view.vm.standardCondition).toBe('');
+    expect(view.vm.diagnosticActionLabel).toContain('随访');
+    expect(view.vm.getProgressPayload().directions[1].decision).toBe('deferred');
+  });
+
+  it('restores the saved plan, checks and doctor decisions on reopening', async () => {
+    getDiagnosisReportEvidence.mockResolvedValue({data:{data:{
+      report_data:{report_id:'round-report'}, evidence:[], reviews:{}, review_jobs:{},
+      diagnostic_rounds:[{
+        revision:2, report_version:0, status:'awaiting_checks', conclusion:'原因待明确',
+        directions:[{title:'测试方向', decision:'retained'}], check_plan:'保存的检查计划',
+        followup:'保存的检查结果', patient_text:{summary:'医生说明'}, draft:{update_note:'保存的复评'},
+      }],
+    }}});
+    view = render();
+    await flushPromises();
+    await view.vm.openHistoricalEvidence('round-report');
+    expect(view.vm.doctorConclusion).toBe('原因待明确');
+    expect(view.vm.checkPlan).toBe('保存的检查计划');
+    expect(view.vm.careFollowup).toBe('保存的检查结果');
+    expect(view.vm.selectedDirections[0].decision).toBe('retained');
+    expect(view.vm.getProgressPayload()).toMatchObject({revision:2, status:'awaiting_checks', intent:'reassess'});
   });
 });

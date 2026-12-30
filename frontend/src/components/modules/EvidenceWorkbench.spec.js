@@ -12,6 +12,47 @@ function render(props = {}) {
 }
 
 describe('evidence workbench', () => {
+  it('keeps the separate experimental baseline out of the nine rows and old reports', async () => {
+    const base = { status: 'completed', scores: [], roi_count: 0, complaint_tokens: 0 };
+    const view = render({ regionalFusion: base });
+    expect(view.find('.effusion-compare').exists()).toBe(false);
+    const exp = { status: 'completed', cues: ['dyspnea'], image_score: .54365, score: .51365,
+      delta: -.03, localized: false, limit: .03 };
+    await view.setProps({ regionalFusion: { ...base, effusion_experiment: exp } });
+    const card = view.get('.effusion-compare');
+    expect(card.text()).toContain('气短');
+    expect(card.findAll('b').map(el => el.text())).toEqual(['0.54365', '-0.03000', '0.51365']);
+    expect(view.findAll('.fusion-scores li')).toHaveLength(0);
+    await view.setProps({ regionalFusion: { ...base, effusion_experiment: { ...exp, cues: [], delta: 0, score: .54365 } } });
+    expect(card.text()).toContain('沿用实验影像基线');
+    await view.setProps({ regionalFusion: { ...base, effusion_experiment: { status: 'unavailable' } } });
+    expect(view.find('.effusion-compare').exists()).toBe(false);
+    expect(view.text()).toContain('九类评分已保留');
+    view.unmount();
+  });
+
+  it('separates review evidence from terms actually used for each score', () => {
+    const view = render({
+      alignment: [{ class_name: 'Nodule', label: '结节', official_count: 1, regular_count: 1,
+        context_terms: ['咳嗽'], qualified_context: ['咯血（否认）'], evidence_ids: [] },
+        { class_name: 'Effusion', label: '胸腔积液', context_terms: ['胸痛', '咳嗽'], evidence_ids: [] }],
+      regionalFusion: { status: 'completed', roi_count: 1, complaint_tokens: 1, text_used: true,
+        coverage: { verified: true, scoring_terms: ['胸痛'], minimum_per_label: 5,
+          review_only: [{ term: '咳嗽', reason: '训练集未覆盖' }] },
+        scores: [
+          { class: 'NoduleMass', label: '结节或肿块', score: 0.5, image_score: 0.5, complaint_delta: 0, scoring_terms: [] },
+          { class: 'PleuralEffusion', label: '胸腔积液', score: 0.4, image_score: 0.39, complaint_delta: 0.01, scoring_terms: ['胸痛'] },
+        ] },
+    });
+    const [nodule, effusion] = view.findAll('.matrix-row');
+    expect(nodule.text()).toContain('正式 1 处');
+    expect(nodule.text()).toContain('咯血（否认）');
+    expect(effusion.text()).toContain('胸痛（评分）');
+    expect(effusion.text()).toContain('咳嗽（核对）');
+    expect(view.text()).toContain('咳嗽（训练集未覆盖）');
+    view.unmount();
+  });
+
   it('keeps the local evidence available offline and highlights the original text', async () => {
     const view = render();
     expect(view.text()).toContain('云端未配置');
@@ -50,13 +91,13 @@ describe('evidence workbench', () => {
     expect(view.get('.local-medgemma').element.open).toBe(false);
     await pending.trigger('click');
     expect(view.emitted('review')).toEqual([['deep']]);
-    await view.setProps({savedReviews:{deep:{status:'completed', medgemma_included:true, patient_draft_version:1}}});
+    await view.setProps({savedReviews:{deep:{status:'completed', medgemma_included:true, patient_draft_version:2}}});
     expect(view.findAll('.review-actions button')[1].text()).toBe('查看三角色会诊');
   });
 
   it('uses one button per mode and switches saved reviews without a new cloud call', async () => {
-    const quick = {status:'completed', results: [{role:'快速摘要',status:'completed',summary:'摘要',limitation:'核对体温',evidence_ids:['T1']}]};
-    const deep = {status:'completed', patient_draft_version:1, results: [{role:'主诉与病程梳理',status:'completed',limitation:'核对原文', paragraphs:[{title:'症状说明',text:'主诉否认发热。',evidence_ids:['T1']}]}]};
+    const quick = {status:'completed', patient_draft_version:2, results: [{role:'快速摘要',status:'completed',summary:'摘要',limitation:'核对体温',evidence_ids:['T1']}]};
+    const deep = {status:'completed', patient_draft_version:2, results: [{role:'主诉与病程梳理',status:'completed',limitation:'核对原文', paragraphs:[{title:'症状说明',text:'主诉否认发热。',evidence_ids:['T1']}]}]};
     const view = render({cloudAvailable:true, savedReviews:{quick,deep}, review:deep, reviewMode:'deep'});
     const buttons = view.findAll('.review-actions button');
     expect(buttons.map(button => button.text())).toEqual(['查看快速摘要','查看三角色会诊']);
@@ -95,4 +136,26 @@ describe('evidence workbench', () => {
     expect(view.get('.fusion-scores .final-score').text()).toBe('0.400');
     expect(view.get('.score-breakdown').text()).toContain('主诉修正 +0.000');
   });
+});
+
+it('keeps no-box fusion scores and negative MedGemma findings separate', () => {
+  const view = mount(EvidenceWorkbench, {
+    props: {
+      imageInfo: { format: 'JPEG', width: 512, height: 512 },
+      evidence: [
+        { id: 'S1', kind: 'image', title: '影像筛查与下一步', value: '本次辅助筛查暂无明确影像异常线索' },
+        { id: 'MG1', kind: 'image', title: '本地描述', value: '胸腔积液（描述未见）；气胸（描述未见）' },
+      ],
+      regionalFusion: { status: 'completed', roi_count: 0, complaint_tokens: 0, scores: [
+        { label: '肺气肿', class: 'Emphysema', score: 0.583, image_score: 0.583, complaint_delta: 0 },
+        { label: '气胸', class: 'Pneumothorax', score: 0.15, image_score: 0.15, complaint_delta: 0 },
+      ] },
+    },
+    global: { stubs: { ElButton: true } },
+  });
+  expect(view.text()).toContain('本次没有可对应的 YOLO 正式定位');
+  expect(view.text()).not.toContain('与 YOLO 正式定位对应的最高融合参考分');
+  expect(view.findAll('.matrix-row')[1].findAll('[role="cell"]')[3].text()).toBe('描述未见');
+  expect(view.text()).toContain('本次辅助筛查暂无明确影像异常线索');
+  view.unmount();
 });

@@ -29,6 +29,20 @@ let patientSearchSequence = 0;
 const stateLabels = {'0':'正常生效', '1':'已痊愈', '2':'慢性管理', draft:'待医师复核', temporary:'临时报告已出具', archive:'筛查存档'};
 const selectedPatient = computed(() => typeof route.query.patient === 'string' ? route.query.patient : '');
 const caseId = row => row.medrecId || row.reportId;
+const shortCaseId = row => { const id = caseId(row) || ''; return id ? '…' + id.slice(-8) : ''; };
+const caseStateLabel = row => stateLabels[row.medrecState] || '临时就诊';
+const bookSubtitle = book => {
+  const first = book.checks[0];
+  return book.patientId
+    ? `${book.checks.length} 次记录 · ${dateLabel(first.medrecCreateTime, false)}`
+    : `${dateLabel(first.medrecCreateTime, false)} · ${caseStateLabel(first)} · 临时就诊 · ${shortCaseId(first)}`;
+};
+const bookHeaderMeta = book => {
+  const first = book.checks[0];
+  return book.patientId
+    ? `${book.checks.length} 次记录 · 最近 ${dateLabel(first.medrecCreateTime, false)}`
+    : `${book.checks.length} 次记录 · 临时就诊（${caseStateLabel(first)}） · ${dateLabel(first.medrecCreateTime)} · ${caseId(first)}`;
+};
 const dateLabel = (value, full = true) => value ? new Date(value * 1000).toLocaleString('zh-CN', full
   ? {year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit'}
   : {year:'numeric', month:'2-digit', day:'2-digit'}) : '时间未记录';
@@ -205,7 +219,7 @@ onMounted(async () => { await load(); await focusRequestedCase(); });
           <button v-for="book in visibleBooks" :key="book.key" type="button" class="mmads-item book-item"
             :aria-pressed="book.key === activeBook?.key" @click="selectBook(book)">
             <span class="mmads-avatar" aria-hidden="true">{{ book.name.slice(0,1) }}</span>
-            <span class="book-item-text"><strong>{{ book.name }}</strong><small>{{ book.checks.length }} 次记录 · {{ book.patientId ? dateLabel(book.checks[0].medrecCreateTime, false) : '临时就诊' }}</small></span>
+            <span class="book-item-text"><strong>{{ book.name }}</strong><small :title="bookSubtitle(book)">{{ bookSubtitle(book) }}</small></span>
             <el-icon class="book-arrow" aria-hidden="true"><ArrowRight /></el-icon>
           </button>
         </div>
@@ -213,7 +227,7 @@ onMounted(async () => { await load(); await focusRequestedCase(); });
       <section v-if="activeBook" ref="detailPanel" class="mmads-panel case-book" tabindex="-1" aria-label="当前患者的检查记录">
         <header class="book-header">
           <span class="mmads-avatar large" aria-hidden="true">{{ activeBook.name.slice(0,1) }}</span>
-          <div><h2>{{ activeBook.name }}</h2><span>{{ activeBook.checks.length }} 次记录 · {{ activeBook.patientId ? '最近 ' + dateLabel(activeBook.checks[0].medrecCreateTime, false) : '临时就诊' }}</span></div>
+          <div><h2>{{ activeBook.name }}</h2><span>{{ bookHeaderMeta(activeBook) }}</span></div>
           <el-tag class="book-state" :type="activeBook.linked ? 'success' : 'info'">{{ activeBook.linked ? '已关联' : '未关联' }}</el-tag>
         </header>
         <div class="book-content">
@@ -224,7 +238,7 @@ onMounted(async () => { await load(); await focusRequestedCase(); });
           </nav>
           <article v-for="row in activeBook.checks" :key="caseId(row)" :id="'case-' + caseId(row)" tabindex="-1"
             :class="['check-card',{highlighted:highlightedCase === caseId(row)}]">
-            <div class="check-time"><time>{{ dateLabel(row.medrecCreateTime) }}</time><el-tag size="small" type="info">{{ stateLabels[row.medrecState] || '病历记录' }}</el-tag></div>
+            <div class="check-time"><time>{{ dateLabel(row.medrecCreateTime) }}</time><el-tag size="small" :type="['0','1','2'].includes(String(row.medrecState)) ? 'success' : 'info'">{{ caseStateLabel(row) }}</el-tag></div>
             <h3>{{ row.medrecAbstract || (row.medrecId ? '未填写概要' : '胸片与主诉筛查') }}</h3>
             <p>{{ row.doctorName }}</p>
             <div class="mmads-actions">

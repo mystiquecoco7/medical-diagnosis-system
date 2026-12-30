@@ -1,13 +1,8 @@
 <script>
-import "@/assets/js/bootstrap.bundle.min.js";
-import "@/assets/js/all.js";
-import "@/assets/js/page.js";
 import "@/assets/css/bootstrap.min.css";
 import "@/assets/css/styles.css";
-import $ from "jquery"
-import jQuery from "jquery";
-import { loginVerification, setToken, setCookie, getCookie, convertBlobToBase64 } from "@/api/api";
-import { errHandle, msgHandle, successHandle } from "@/utils/tools";
+import { loginVerification, setToken, setCookie, convertBlobToBase64 } from "@/api/api";
+import { msgHandle, successHandle } from "@/utils/tools";
 import { Hide, View } from '@element-plus/icons-vue';
 
 export default
@@ -46,7 +41,7 @@ export default
           window.open(route, '_blank');
         },
         async preloadImages() {
-          console.log('preloadImages');
+
           this.images = []; // 清空数组，确保每次调用时都是新的数据
           for (let i = 1; i <= this.backgroundImageNumber; i++) {
             try {
@@ -88,14 +83,13 @@ export default
                   if (res.data.code === 0) {
                       const token = res.data.data.accessToken;
                       const userId = res.data.data.userId;
-                      console.log('✅ 登录返回的 userId:', userId);
-                      
-                      console.log('登录返回的 userId:', userId);
+
+
                       const role = res.data.data.role;  // ← 获取角色
                       
                       setToken(token);
                       setCookie('userId', userId);
-                      console.log('✅ 已存入 cookie，检查:', getCookie('userId'));
+
                       setCookie('role', role);  // ← 保存角色到cookie
                       
                       this.isLoginWaiting = false;
@@ -119,59 +113,21 @@ export default
       }
         }
       }
-
-
-$.noConflict();
-jQuery(document).ready(function(){
-  jQuery('.login-info-box').fadeOut();
-  jQuery('.login-show').addClass('show-log-panel');
-});
-
-
-jQuery('.login-reg-panel input[type="radio"]').on('change', function() {
-  if(jQuery('#log-login-show').is(':checked')) {
-    jQuery('.register-info-box').fadeOut();
-    jQuery('.login-info-box').fadeIn();
-
-    jQuery('.white-panel').addClass('right-log');
-    jQuery('.register-show').addClass('show-log-panel');
-    jQuery('.login-show').removeClass('show-log-panel');
-
-  }
-  else if(jQuery('#log-reg-show').is(':checked')) {
-    jQuery('.register-info-box').fadeIn();
-    jQuery('.login-info-box').fadeOut();
-
-    jQuery('.white-panel').removeClass('right-log');
-
-    jQuery('.login-show').addClass('show-log-panel');
-    jQuery('.register-show').removeClass('show-log-panel');
-  }
-});
-
 </script>
 
 <template>
 <div id="mainBody" ref="mainBody" v-loading="isLoginWaiting" element-loading-text="正在登录..." element-loading-background="rgba(50, 50, 50, 0.6)">
   <div class="login-reg-panel" style="border-radius: 20px;">
-    <div class="login-info-box">
-      <h2><nobr>已经拥有账号?</nobr></h2>
-      <p>使用你的账号登录</p>
-      <label id="label-register" for="log-reg-show" style="border-width: 2px;">去登录</label>
-      <input type="radio" name="active-log-panel" id="log-reg-show" checked="checked">
-    </div>
-
     <div class="register-info-box" style="padding: 0 0 0 0;top: 16%;">
       <h3><nobr>您未注册账户?</nobr></h3>
       <p style="font-family:penxingshu,serif;font-size: larger;">
         MMADS<br>智慧医疗大平台<br>AI新技术<br>助力医疗行业发展<br>为医师减负<br>使患者安心！
       </p>
-      <label id="label-login" for="log-login-show" style="border-width: 2px;" @click="this.openInNewTab('/Register')">注册账号</label>
-      <input type="radio" name="active-log-panel" id="log-login-show">
+      <button id="label-login" type="button" style="border-width:2px; background:transparent; color:inherit" @click="openInNewTab('/Register')">注册账号</button>
     </div>
 
     <div class="white-panel" style="padding: 0 0 0 0; border-radius: 9px;">
-      <div class="login-show">
+      <div class="login-show show-log-panel">
         <img src="/images/mkty_en_light.svg" />
         <input type="text" placeholder="用户名或账号 ID" v-model="userLoginKey" style="border-radius: 10px;border-width: 2px;">
         <div class="password-field">
@@ -182,46 +138,8 @@ jQuery('.login-reg-panel input[type="radio"]').on('change', function() {
         </div>
         <input type="button" value="登录平台" class="login-input-button" @click="LoginBtn()">
       </div>
-      <div class="register-show">
-        <h2>注册账号</h2>
-        <p style="font-family: penxingshu,serif;font-size: larger;">
-          MMADS<br>智慧医疗大平台<br>AI新科技<br>助力减轻医师负担<br>使患者安心！<br>
-        </p>
-        <div class="form-check" id="conf_check02">
-          <input type="checkbox" class="form-check-input" id="conf01" checked required>
-          <label class="form-check-label" for="conf">注册前，请阅读并同意《注册须知》</label>
-        </div><br>
-        <input type="button" value="进入注册" style="border-radius: 10px;" @click="openInNewTab('/Register')">
-      </div>
     </div>
   </div>
-
-  <!-- <center>
-    <div>
-      <div class="mobile-view">
-
-        <div class="login-show-2">
-          <br><br><br><br>
-          <h2>登录平台</h2>
-          <br><br><br>
-          <input type="text" placeholder="User Name"  style="border-radius: 10px;border-width: 2px;">
-          <br><br>
-          <input type="password" placeholder="Password"  style="border-radius: 10px;border-width: 2px;">
-          <br><br>
-          <input type="button" value="登录平台"  style="border-radius: 10px;border-width: 2px;"><br>
-          <a href=""><div class="forget">忘记密码?</div></a><br> <br>
-          <div class="bottom">
-            <div class="text">您没有注册? </div>
-            <div class="reg"><a href="/register" style="border-width: 2px;">注册账号</a></div>
-          </div>
-        </div>
-      </div>
-    </div>
-  </center> -->
-
-
-
-
 </div>
 </template>
 

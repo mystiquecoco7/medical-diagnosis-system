@@ -21,6 +21,8 @@ npm run dev
 
 访问 `http://localhost:8092`。正式演示可以改用 `npm run build` 后执行 `npm run preview -- --port 8092`。Vite 会将 `/api` 转发到本机 8000 端口。其他部署方式应提供同源 `/api` 代理，或在构建时设置 `VITE_API_BASE_URL`。
 
+首屏加载提示与业务请求共用 API 地址。后端未就绪时也可以点击「先进入登录页」。
+
 ## 账号和演示数据
 
 云端模型可在项目根目录 `.env` 中配置（参考 `.env.example`）；后端会自动加载，修改后需重启。已有进程环境变量优先。`.env` 已被 Git 忽略，请勿提交密钥。
@@ -76,16 +78,34 @@ npm run build
 
 该脚本在临时数据库中创建测试账号、填写资料、审核医师、提交胸片、发布报告并验证患者 PDF 与访问权限。指定 `--cloud` 时会使用已配置的云端 API；不指定时只验证本地流程。ChestX-Det10 的标注为胸片异常类型，无法直接计算肺炎二分类准确率。
 
+## 胸腔积液主诉修正实验与复评
+
+医生在机器辅诊中提交胸片，新报告的九类评分下方会显示「胸腔积液 · 主诉修正实验」。可对同一张测试片分别录入空主诉、胸痛伴气短、否认胸痛及气短，比较实验影像基线与修正值。重新打开报告时读取当次结果，旧报告不会补算。
+
+- 主流程继续使用 `models/regional_fusion_v1.pt`。实验分支使用 `models/chest_effusion_correction_cv.pt` 内独立冻结的影像基线，只读取训练过的胸腔积液列。分支复用整图网格和 ROI，明确提及胸痛或呼吸困难时执行双向交叉注意力。有对应框时限幅 ±0.08，无对应框时限幅 ±0.03。
+- 此权重只做过训练集内分组交叉验证，独立验证未达门槛。它的结果仅供医生比较，不写入云端证据、患者报告或 PDF，权重缺失或不匹配时保留主流程。分数变化不代表诊断准确率提高。
+- 医生可在报告中保留或暂缓不同诊断方向，记录补充检查及结果，再发起复评。支持诊断待明确、待补充检查、诊断已明确和未见明确异常四种状态。发布前由医生核对并确认。
+
 ## Windows 一键启动与源码协作
 
-在已经安装 Python 与前端依赖的项目中，双击根目录的 `启动MMADS系统.bat`。脚本会根据项目实际位置启动后端（8000）和前端（8092），服务就绪后打开浏览器。已有本项目服务时可直接复用。
+评估胸片二分类模型时，运行 `python test.py --data D:/datasets/chest-xray`，数据目录需包含 `test/NORMAL` 和 `test/PNEUMONIA`。微调 YOLO 时，按 `config/chestx_det10.example.yaml` 准备本地数据配置，再运行 `python yolo_train.py --data D:/datasets/chestx_det10.yaml`。按需指定 `--weights`、`--device` 或 `--tune-iterations`。训练结果保存在 `.local-run/yolo-training`，正式权重由你核对后部署。
+
+双击根目录的 `启动MMADS系统.bat`。脚本会检查 Python 和前端依赖，启动后端（8000）和前端（8092），服务就绪后打开浏览器。脚本优先使用已有的依赖。缺 Python 3.13 或 Node.js 时，通过 Windows 包管理器（WinGet）安装，首次下载需要联网，安装程序可能要求确认。
+
+迁移到另一台 Windows x64 电脑时，退出前后端后，直接把整个项目目录复制到目标电脑，再双击根目录的 `启动MMADS系统.bat` 启动即可。本目录为自包含布局：当前 SQLite 数据库在 `backend/medical_system.db`，Python 环境在 `.conda`，模型权重在 `models`，前端依赖在 `frontend/node_modules`，构建产物写入 `frontend/dist`。复制后保留现有账号、病例和报告，登录仍使用已有账号和密码。
+
+项目中的 `.env` 和 `config/email_config.json` 可能保存本机的云端和邮件密钥。给他人复制时按授权提供这些配置，接收方也可填写自己的密钥。数据库可能包含个人信息和病历，请发给有访问权限的接收方。
+
+在当前电脑手动运行 Python 时，使用 `.conda\python.exe`。项目内也支持传统安装方式，可以按本 README 开头的步骤安装依赖。模型、数据库、邮件配置和 MedGemma 路径均从项目内的原有相对路径读取。
 
 后端路由按功能独立维护，`backend/forum_routes.py` 负责论坛和帖子审核，`backend/medical_record_routes.py` 负责病历读写，`backend/clinical_workflow.py` 负责检查与患者关联，`backend/main.py` 保留应用入口与核心诊断等接口。
 
 多人开发建议各自在已有项目目录中使用 Git 分支进行提交与合并。模型权重和静态素材首次获取后，可以通过 Git 增量同步代码。若需通过文件传输更新，运行：
 
 ```powershell
-.\.conda\python.exe -B scripts\package_source.py
+.conda\python.exe -B scripts\package_source.py
 ```
 
-生成的 `.local-run/packages/MMADS-source-update.zip` 可以解压覆盖已有项目的源码目录。更新包需要已有模型、字体、图片等静态资源及本地环境，同时保留各自的数据库、API 密钥和邮件配置。
+生成的更新包位于项目内的 `.local-run/packages`。更新包供已有完整项目的电脑覆盖源码使用，依赖目标电脑的模型、字体、图片和运行环境。
+
+加上 `--include-experiment` 可生成包含胸腔积液实验权重的 `MMADS-update-with-experiment.zip`。跨机器更新后端时需重启进程。前端按 `package-lock.json` 使用 npm 安装。

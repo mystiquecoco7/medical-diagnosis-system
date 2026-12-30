@@ -3,11 +3,11 @@ import os
 import json
 import re
 import requests
-from pathlib import Path
 from dotenv import load_dotenv
 from typing import Dict, Any, Optional
 from urllib.parse import urlsplit
 from utils.logger import medical_log
+from utils.project_paths import local_file
 from concurrent.futures import ThreadPoolExecutor
 from time import perf_counter
 
@@ -88,7 +88,7 @@ class MedicalAgentBrain:
         :param model_name: 硅基平台上的主力商业大模型 (推荐极其擅长JSON和逻辑的 DeepSeek-V3)
         """
         # 从项目根目录加载本机配置；已有进程环境变量优先。
-        load_dotenv(Path(__file__).resolve().parents[2] / ".env", override=False)
+        load_dotenv(local_file(".env"), override=False)
         self.api_key = api_key if api_key is not None else os.getenv("SILICONFLOW_API_KEY", "").strip()
         self.base_url = base_url or os.getenv("SILICONFLOW_BASE_URL", "https://api.siliconflow.cn/v1").strip()
         self.model_name = model_name or os.getenv("SILICONFLOW_MODEL", "deepseek-ai/DeepSeek-V3").strip()
@@ -156,7 +156,7 @@ class MedicalAgentBrain:
             raise CloudResponseError("empty")
         return ""
 
-    def review_evidence(self, evidence, mode, *, progress=None):
+    def review_evidence(self, evidence, mode, *, progress=None, reusable=None):
         """仅整理本地证据。角色并行，汇总节点只在两个角色都可用时运行。"""
         if not self.api_key:
             return {"status": "not_configured", "results": [], "calls": 0, "elapsed_ms": 0}
@@ -170,10 +170,10 @@ class MedicalAgentBrain:
             "即使分数很低，也只能说这个分类模型分数低，不能据此说患者肺炎可能性低或排除肺炎。"
             "MG1来自本地MedGemma对原片的文字描述。存在MG1时，影像和汇总说明须引用它，逐项区分与YOLO相符、不同或缺乏定位支持的线索。描述未见某征象不等于排除；也不能根据MG1补造框或未提供的部位。"
             "F开头的证据是本地逐类图文对照，引用时同时列出其原始影像、文本证据编号。"
-            "RF 是试验性九类独立融合分数。汇总（含快速摘要）正文必须至少有一段显式引用 RF，"
-            "写明融合最高类别是什么、是否被采纳及理由、与 YOLO 定位或 MG1 描述是否一致或分歧；"
-            "即使一致也要点明 RF 与哪几类证据相互印证，不得完全不提 RF。"
-            "高分仅提示核对方向，不能直接定为最可能疾病。"
+            "RF 是试验性九类独立融合分数，没有正常类别。仅在有独立证据的情况下用 RF 补充解释，"
+            "不要为了排名提出疾病或安排检查。无明确影像线索时，说明可见证据的局限。"
+            "没有当前症状线索时，允许只提供复核原片和核实症状的简短说明，避免强行列疾病或检查。"
+            "无明确影像线索但有症状时，围绕症状列出有依据的鉴别方向，并说明影像局限。"
             "只在文本或影像实际存在时进行对应分析，区分既往、否认、待确认和未提及。"
             "避免逐条机械复述和重复套话。每段围绕一个有实际价值的问题，引用支持该段的证据编号。"
             '只返回 JSON：{"paragraphs":[{"title":"小标题","text":"1至3句解释","evidence_ids":["I1"]}],'
@@ -190,6 +190,9 @@ class MedicalAgentBrain:
                     "汇总可输出最多6段。按有证据的候选方向解释为什么考虑、为什么尚不能确认和需要补核什么。"
                     "解释不同方向若经医师确认，会影响哪些复评、观察或管理安排，说明提出这些方向的条件。"
                     "另外输出以下三个JSON字符串供医生编辑。"
+                    '同时返回 differential 数组，有多个独立依据时列出不同方向，避免强行凑数。每项为 {"title":"可能方向","basis":"支持依据和局限",'
+                    '"verification":"下一步核对什么及目的","evidence_ids":["T1"]}，最多六项。'
+                    "每项引用实际症状或影像发现，不能仅引用分数、未见、否认或缺失信息。证据不足时用空数组。"
                     "patient_summary：用2至4句白话解释本次发现和仍不确定的事项。"
                     "patient_directions：分列有根据的可能方向和各自要核对的内容，避免把检测词当诊断。"
                     "patient_next_steps：用3至5条患者能执行的白话建议，分别写下一步找医生核对什么、"
@@ -229,20 +232,49 @@ class MedicalAgentBrain:
                 "paragraphs": paragraphs,
             }
             if detailed:
-                result.update(patient_draft_fields(output))
+                patient_fields = patient_draft_fields(output)
+                result.update(patient_fields)
+                missing = [key for key in ("patient_summary", "patient_next_steps") if key not in patient_fields]
+                if missing:
+                    result.update(status="partial", missing_patient_fields=missing)
+                items = output.get("differential")
+                directions = []
+                supported_ids = {
+                    item["id"] for item in scope
+                    if (re.fullmatch(r"I(?:[3-9]|\d{2,})", item["id"]) or
+                        (re.fullmatch(r"(?:T|V)[1-9]\d*", item["id"]) and
+                         "主诉中提到" in (item.get("detail", "") + item.get("value", ""))) or
+                        (item["id"] == "MG1" and "（提示）" in item.get("value", "")))
+                }
+                for item in items[:6] if isinstance(items, list) else ():
+                    if not isinstance(item, dict):
+                        continue
+                    refs = item.get("evidence_ids")
+                    fields = {key: item.get(key) for key in ("title", "basis", "verification")}
+                    if (isinstance(refs, list) and refs and
+                        all(isinstance(ref, str) and ref in valid_ids for ref in refs) and
+                        supported_ids.intersection(refs) and
+                        all(isinstance(value, str) and value.strip() for value in fields.values())):
+                        directions.append({**{key: value.strip()[:120 if key == "title" else 500]
+                                              for key, value in fields.items()},
+                                           "evidence_ids": list(dict.fromkeys(refs))})
+                result["differential"] = directions
             return result
 
         if mode == "quick":
             results = [node("快速摘要", "逐类概括主要影像定位、明确的主诉线索及图文对照，指出相关、相互冲突或证据不足的情况，给出具体核对重点。", evidence)]
             calls = 1
         else:
+            reusable = {item["role"]: item for item in (reusable or []) if item["status"] == "completed"}
             with ThreadPoolExecutor(max_workers=2) as executor:
-                image = executor.submit(node, "影像证据复核", "优先按YOLO实际输出的异常类别解释正式定位、置信分数和低置信候选。单独说明ResNet18肺炎分类参考，不把不同异常合并成一种疾病。影像未提供或推理失败时，明确说明缺少影像证据。",
-                                        [item for item in evidence if item["kind"] == "image"])
-                text = executor.submit(node, "主诉与病程梳理", "区分主诉中提到、否认、既往、待确认及未提供的线索。结合症状组合、异常名称、起病与病程、测量值及背景信息，形成有依据的临床核对问题，不把规则匹配直接解释为确诊。",
-                                       [item for item in evidence if item["kind"] == "text"])
-                results = [image.result(), text.result()]
-            calls = 2
+                specialists = [
+                    ("影像证据复核", "优先按YOLO实际输出的异常类别解释正式定位、置信分数和低置信候选。单独说明ResNet18肺炎分类参考。影像未提供或推理失败时，明确说明缺少影像证据。", "image"),
+                    ("主诉与病程梳理", "区分主诉中提到、否认、既往、待确认及未提供的线索。结合症状、病程、测量值及背景信息，形成临床核对问题。", "text"),
+                ]
+                tasks = {role: executor.submit(node, role, instruction, [item for item in evidence if item["kind"] == kind])
+                         for role, instruction, kind in specialists if role not in reusable}
+                results = [reusable[role] if role in reusable else tasks[role].result() for role, _, _ in specialists]
+            calls = len(tasks)
             usable_reviews = [item for item in results if item["status"] == "completed"]
             if usable_reviews:
                 if progress:
@@ -252,7 +284,8 @@ class MedicalAgentBrain:
             else:
                 results.append({"role": PLAN_ROLE, "status": "skipped"})
         completed = sum(item["status"] == "completed" for item in results)
-        status = "completed" if completed == len(results) else "partial" if completed else "unavailable"
+        status = ("completed" if completed == len(results) else
+                  "partial" if completed or any(item["status"] == "partial" for item in results) else "unavailable")
         return {"status": status, "results": results, "calls": calls, "elapsed_ms": round((perf_counter() - start) * 1000)}
 
     def revise_care_advice(self, context):
@@ -270,15 +303,71 @@ class MedicalAgentBrain:
             '"patient_next_steps":"3至5条具体就诊、观察、处理或随访建议",'
             '"update_note":"给医生的一句更新说明，指出依据或资料缺口"}。'
         )
+        if "diagnostic_progress" in context:
+            prompt += (
+                "另读取 diagnostic_progress：以医师选择的状态为准。待明确或待补充检查时保留不确定性，"
+                "逐项考虑仍保留的方向，医师暂排的方向不可写成已确认。plan 模式给出可编辑的检查计划，"
+                "逐条说明拟核对的问题、检查目的和需要医师决定的条件。reassess 模式对照新增及历次记录，"
+                "说明支持或削弱了哪些方向，缺少什么。report 模式按医师结论生成患者说明和随访方向，"
+                "未见明确异常时没有依据就不推荐疾病、用药或额外检查。"
+                "计划阶段在同一个 JSON 返回 check_plan 字符串，或在 no_check_reason 说明为何暂不安排。"
+                "只把标为 completed 的检查作为已有检查结果，不把计划或取消的检查当作发现。"
+                "复评阶段在 update_note 说明新资料带来的判断变化或缺口。"
+                "reassess 模式还需逐项对照本轮非 deferred 方向，按方向 ref 返回 "
+                'direction_reviews 数组，每项为 {"ref":"D1","effect":"supports|weakens|unclear",'
+                '"reason":"哪些已完成检查或本轮变化支持、削弱该方向，或为什么仍不能判断",'
+                '"next":"仍待核对的内容"}。effect 只选一个值，不改变医师取舍。'
+                "已明确时按本轮医师结论重新生成说明及后续安排，勿把旧的待排方向当成现诊断。"
+                "未见明确异常时说明检查范围与仍需关注的主诉，不用异常分数反推病名。"
+            )
         text = self._call_llm(prompt, json.dumps(context, ensure_ascii=False), timeout=(6, 65),
                               max_tokens=2400, json_response=True)
         output = read_cloud_json(text)
         draft = patient_draft_fields(output)
-        if not draft.get("patient_next_steps"):
+        plan = output.get("check_plan")
+        if "diagnostic_progress" in context and isinstance(plan, str) and plan.strip():
+            draft["check_plan"] = plan.strip()[:2000]
+        progress = context.get("diagnostic_progress")
+        if not progress and not draft.get("patient_next_steps"):
             raise CloudResponseError("missing_steps" if output else "invalid")
         note = output.get("update_note")
         if isinstance(note, str) and note.strip():
             draft["update_note"] = note.strip()[:350]
+        if progress:
+            no_checks = output.get("no_check_reason")
+            if isinstance(no_checks, str) and no_checks.strip():
+                draft["no_check_reason"] = no_checks.strip()[:500]
+            if not draft:
+                raise CloudResponseError("invalid")
+            missing = []
+            if not draft.get("patient_next_steps"):
+                missing.append("缺少患者下一步建议")
+            if progress["intent"] == "plan" and not (draft.get("check_plan") or draft.get("no_check_reason")):
+                missing.append("缺少检查计划或暂不安排的理由")
+            if progress["intent"] == "reassess" and not draft.get("update_note"):
+                missing.append("缺少新增资料对原判断的影响")
+            if progress["intent"] == "reassess":
+                pending = {item["ref"]: item["title"] for item in progress.get("directions", [])
+                           if item.get("ref") and item.get("decision") != "deferred"}
+                reviews = []
+                items = output.get("direction_reviews")
+                for row in items if isinstance(items, list) else ():
+                    if not isinstance(row, dict):
+                        continue
+                    ref, effect, reason = row.get("ref"), row.get("effect"), row.get("reason")
+                    if (not isinstance(ref, str) or ref not in pending or
+                            effect not in ("supports", "weakens", "unclear") or
+                            not isinstance(reason, str) or not reason.strip()):
+                        continue
+                    next_step = row.get("next")
+                    reviews.append({"title": pending.pop(ref), "effect": effect, "reason": reason.strip()[:500],
+                                    "next": next_step.strip()[:300] if isinstance(next_step, str) else ""})
+                if reviews:
+                    draft["direction_reviews"] = reviews
+                if pending:
+                    missing.append("部分方向尚未逐项复评，请医师核对")
+            if missing:
+                draft.update(status="partial", missing="。".join(missing) + "。")
         return draft
 
     def run_joint_consultation(self, resnet_score: Optional[float], patient_complaint: str) -> Dict[str, Any]:

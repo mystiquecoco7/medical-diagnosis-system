@@ -6,23 +6,22 @@
 */
 import axios from "axios";
 import { errHandle, msgHandle } from "@/utils/tools";
-const baseURL = import.meta.env.VITE_API_BASE_URL || '/api';
+import { API_BASE_URL as baseURL } from "./config.js";
 export
 {
     loginVerification, register, setToken, getToken, removeToken, setCookie, getCookie, removeCookie, convertBlobToBase64,
-    getUserAvatar, getUserInfo, modifyUserInfo, modifyUserAvatar, modifyUserPassword, getMailList, getMailList_Reverse,
-    deleteMailItem, addMailItem, multimodalDiagnosisSubmitTask, multimodalDiagnosisGetStatus, getCurrentTime,
-    getImportantList, addImportantItem, deleteImportantItem, finishImportantItem, llmInferenceGetStatus, llmInferenceSubmitTask,
-    saveLlmSession, getLlmSession, getLlmSessionList, deleteLlmSession, addForum, getForumList, deleteForum,
-    modifyForumType, sendPost, getPostList, getPostContent, praisePost, deletePost, getForumInfo, exportChatToPDF, sendEmail,
-    tsbbModelSubmitTask, tsbbInferenceGetStatus,
+    getUserAvatar, getUserInfo, modifyUserInfo, modifyUserAvatar, modifyUserPassword,
+    multimodalDiagnosisSubmitTask, getCurrentTime,
+    getImportantList, addImportantItem, deleteImportantItem, finishImportantItem,
+    addForum, getForumList, deleteForum,
+    modifyForumType, sendPost, getPostList, getPostContent, praisePost, deletePost, getForumInfo,
     createKnowledgeEntity, searchKnowledgeEntities, downloadKnowledgeEntity, favoriteKnowledgeEntity, unfavoriteKnowledgeEntity, getUserFavorites, searchKnowledgePieces,  // 知识库管理相关API
     getMedicalRecords, getMedicalRecord, createMedicalRecord, updateMedicalRecord, deleteMedicalRecord,  // 病历管理相关API
     adminGetUsers, adminBanUser, adminDeletePostPermanently,
     adminGetAllPosts, adminGetPendingProfileChanges, adminApproveProfileChange, adminRejectProfileChange,
     adminGetAllForums, adminDeleteForum,  // 管理员相关API
     adminGetSystemLog,  // 管理员查看系统日志
-    aiDiagnosis, drugRecommendation, exportReportPDF, getDiagnosisReports, getDiagnosisReportEvidence, associateDiagnosisReport, confirmDiagnosisGuidance, searchKnownPatients, queueDiagnosisReview, followDiagnosisReview, logout,
+    exportReportPDF, getDiagnosisReports, getDiagnosisReportEvidence, associateDiagnosisReport, confirmDiagnosisGuidance, searchKnownPatients, queueDiagnosisReview, followDiagnosisReview, logout,
     clinicalGet, clinicalPost,
 }
 
@@ -123,16 +122,16 @@ function associateDiagnosisReport(reportId, patientId, review) {
     return axios.post(baseURL + '/associateDiagnosisReport', {reportId, patientId, ...review}, {headers: {'Authorization': getToken()}});
 }
 
-function confirmDiagnosisGuidance(reportId, conclusion, expectedVersion) {
-    return axios.post(baseURL + '/confirmDiagnosisGuidance', {reportId, conclusion, expectedVersion},
+function confirmDiagnosisGuidance(reportId, conclusion, expectedVersion, assessment = {}) {
+    return axios.post(baseURL + '/confirmDiagnosisGuidance', {reportId, conclusion, expectedVersion, ...assessment},
         {headers: {'Authorization': getToken()}});
 }
 function clinicalGet(path, params = {}) {
     return axios.get(baseURL + '/clinical/' + path, {params, headers: {'Authorization': getToken()}});
 }
 
-function clinicalPost(path, data = {}) {
-    return axios.post(baseURL + '/clinical/' + path, data, {headers: {'Authorization': getToken()}});
+function clinicalPost(path, data = {}, config = {}) {
+    return axios.post(baseURL + '/clinical/' + path, data, {...config, headers: {...(config.headers || {}), 'Authorization': getToken()}});
 }
 
 function searchKnownPatients(query) {
@@ -233,40 +232,6 @@ function modifyUserPassword(userOldPassword, userNewPassword)
     },{headers: {'Authorization': getToken()}});
 }
 
-// 08. 获取留言列表（读取别人发给自己的留言）
-function getMailList()
-{
-    return axios.post(baseURL+'/getMailList',{
-        'mode': 1,
-    },{headers: {'Authorization': getToken()}});
-}
-
-// 09. 获取留言列表（读取自己发给别人的留言）
-function getMailList_Reverse()
-{
-    return axios.post(baseURL+'/getMailList',{
-        'mode': 0,
-    },{headers: {'Authorization': getToken()}});
-}
-
-// 10. 删除留言
-function deleteMailItem(mailItemId)
-{
-    return axios.post(baseURL+'/deleteMailItem',{
-        'mailItemId': mailItemId,
-    },{headers: {'Authorization': getToken()}});
-}
-
-// 11. 发送留言
-function addMailItem(mailItemContent, mailItemReceiverUserId)
-{
-    return axios.post(baseURL+'/addMailItem',{
-        'mailItemContent': mailItemContent,
-        'mailItemReceiverUserId': mailItemReceiverUserId
-    },{headers: {'Authorization': getToken()}});
-
-}
-
 function multimodalDiagnosisSubmitTask(data, onProgress, signal) {
     if (onProgress) return streamScreening(data, onProgress, signal);
     return axios.post(baseURL + '/multimodalDiagnosisSubmitTask', data, {
@@ -295,15 +260,6 @@ async function streamScreening(data, onProgress, signal) {
     }
     throw new Error('分析连接已中断，请先到历史报告查看是否已保存');
 }
-
-// 13. 多模态辅诊-查询任务状态
-function multimodalDiagnosisGetStatus(taskId)
-{
-    return axios.post(baseURL+'/multimodalDiagnosisGetStatus',{
-        'taskId': taskId
-    },{headers: {'Authorization': getToken()}});
-}
-
 
 // 14. 获取服务器当前时间戳（以秒为单位，Unix时间戳）
 function getCurrentTime() 
@@ -355,57 +311,6 @@ function finishImportantItem(listItemId, listItemIsFinished)
         'userId': userId,
         'listItemId': listItemId,
         'listItemIsFinished': listItemIsFinished
-    },{headers: {'Authorization': getToken()}});
-}
-
-// 19. 提交大语言模型(MMADS-3B-Chat)推理任务
-function llmInferenceSubmitTask(context, prompt)
-{
-    return axios.post(baseURL+'/llmInferenceSubmitTask',{
-        'context': context,
-        'prompt': prompt
-    },{headers: {'Authorization': getToken()}});
-}
-
-// 20. 获取大语言模型推理任务状态
-function llmInferenceGetStatus(taskId)
-{
-    return axios.post(baseURL+'/llmInferenceGetStatus',{
-        'taskId': taskId
-    },{headers: {'Authorization': getToken()}});
-}
-
-// 21. 保存MMADS大语言模型会话
-function saveLlmSession(sessionId, sessionContent, isSessionDM)
-{
-    return axios.post(baseURL+'/saveLlmSession',{
-        'sessionId': sessionId,
-        'sessionContent': sessionContent,
-        'isSessionDM': isSessionDM
-    },{headers: {'Authorization': getToken()}});
-}
-
-// 22. 获取指定ID的MMADS大语言模型会话内容
-function getLlmSession(sessionId)
-{
-    return axios.post(baseURL+'/getLlmSession',{
-       'sessionId': sessionId
-    },{headers: {'Authorization': getToken()}});
-}
-
-// 23. 获取指定用户的MMADS大语言模型会话列表
-function getLlmSessionList(isSessionDM)
-{
-    return axios.post(baseURL+'/getLlmSessionList',{
-      'isSessionDM': isSessionDM
-    },{headers: {'Authorization': getToken()}});
-}
-
-// 24. 删除指定ID的MMADS大语言模型会话（数据库级真删除）
-function deleteLlmSession(sessionId)
-{
-    return axios.post(baseURL+'/deleteLlmSession',{
-      'sessionId': sessionId
     },{headers: {'Authorization': getToken()}});
 }
 
@@ -494,44 +399,6 @@ function getForumInfo(forumId)
 {
     return axios.post(baseURL+'/getForumInfo',{
         'forumId': forumId
-    },{headers: {'Authorization': getToken()}});
-}
-
-// 35. 导出聊天记录到PDF
-function exportChatToPDF(sessionId)
-{
-    return axios.post(baseURL+'/exportChatToPDF',{
-        'sessionId': sessionId
-    },{headers: {'Authorization': getToken()}, responseType: 'blob'});
-}
-
-// 36. 发送邮件
-function sendEmail(content, receiver, subject)
-{
-    const userId = getCookie('userId') || '';
-    return axios.post(baseURL+'/sendEmail',{
-        'userId': userId,
-        'content': content,
-        'receiver': receiver,
-        'subject': subject
-    },{headers: {'Authorization': getToken()}});
-}
-
-// 37. 提交判敛任务或时序预测模型推理任务
-function tsbbModelSubmitTask(taskType, taskLanguage, taskData)
-{
-    return axios.post(baseURL+'/tsbbModelSubmitTask',{
-        'taskType': taskType,
-        'taskLanguage': taskLanguage,
-        'taskData': taskData
-    },{headers: {'Authorization': getToken()}});
-}
-
-// 38. 判敛/时序预测任务状态查询
-function tsbbInferenceGetStatus(taskId)
-{
-    return axios.post(baseURL+'/tsbbInferenceGetStatus',{
-        'taskId': taskId
     },{headers: {'Authorization': getToken()}});
 }
 
@@ -749,16 +616,25 @@ function adminGetSystemLog(adminId, lines) {
     }, {headers: {'Authorization': getToken()}});
 }
 
-// 61. AI 智能诊断
-function aiDiagnosis(content) {
-    return axios.post(baseURL + '/aiDiagnosis', {
-        content: content
-    }, {headers: {'Authorization': getToken()}});
-}
-
-// 62. AI 药物推荐
-function drugRecommendation(content) {
-    return axios.post(baseURL + '/drugRecommendation', {
-        content: content
-    }, {headers: {'Authorization': getToken()}});
-}
+// 全局响应拦截：登录态失效（HTTP 401）时清理本地会话并回到登录页
+axios.interceptors.response.use(
+    (response) => response,
+    (error) => {
+        const status = error?.response?.status;
+        const url = String(error?.config?.url || '');
+        const skipAuthRedirect = ['/loginVerification', '/register', '/registrationCapabilities'].some((p) => url.includes(p));
+        if (status === 401 && !skipAuthRedirect) {
+            removeToken();
+            removeCookie('userId');
+            removeCookie('role');
+            const detail = error?.response?.data?.detail;
+            if (typeof detail === 'string' && detail) {
+                errHandle(detail);
+            }
+            if (!window.location.pathname.startsWith('/Login')) {
+                window.location.href = '/Login';
+            }
+        }
+        return Promise.reject(error);
+    }
+);

@@ -9,7 +9,7 @@ from PIL import Image
 from modules.text_analysis.clinical_text_analyzer import FINDINGS, mention_status
 
 
-ROOT = Path(__file__).resolve().parents[2]
+from utils.project_paths import PROJECT_ROOT, RUNTIME_ROOT
 MODEL = "medgemma-1.5-4b-it"
 REVIEW_SLOT = BoundedSemaphore(1)
 PROMPT = (
@@ -37,6 +37,12 @@ IMAGING_TERMS = [(label, re.compile(r"\b(?:" + "|".join(map(re.escape, terms)) +
 AFTER_NEGATION = re.compile(r"\s+(?:is |are |was |were )?(?:not (?:seen|identified|visualized|present)|absent)\b", re.I)
 UNCERTAIN_PREFIX = re.compile(r"\b(?:possibly|may represent|suggestive of|concerning for|questionable)\b", re.I)
 SIDE_LABELS = {"left": "左侧", "right": "右侧", "bilateral": "双侧", "bilaterally": "双侧"}
+SIDE = re.compile(r"\b(left|right|bilateral(?:ly)?)\b", re.I)
+FINDING_BOUNDARY = re.compile(
+    r"[.;\n]+|\b(?:but|however)\b|,\s*(?=(?:there (?:is|are)|no|without|"
+    r"(?:trace|small|moderate|large)\s+(?:left|right|bilateral)|"
+    r"(?:left|right|bilateral)\s+(?:small|moderate|large))\b)", re.I
+)
 
 
 def medgemma_evidence(review):
@@ -53,26 +59,36 @@ def medgemma_evidence(review):
     if stop:
         text = text[:stop.start()]
 
-    descriptions = []
-    for clause in re.split(r"[.;\n]+|\b(?:but|however)\b", text, flags=re.I):
-        sides = set(re.findall(r"\b(?:left|right|bilateral(?:ly)?)\b", clause.lower()))
-        side = SIDE_LABELS[next(iter(sides))] if len(sides) == 1 else ""
+    findings = []
+    for clause in FINDING_BOUNDARY.split(text):
+        matches = []
         for label, pattern in IMAGING_TERMS:
             for match in pattern.finditer(clause):
-                state = mention_status(clause, match.start(), match.end())
-                if AFTER_NEGATION.match(clause[match.end():]):
-                    state = "negated"
-                if state == "mentioned" and UNCERTAIN_PREFIX.search(clause[:match.start()]):
-                    state = "uncertain"
-                if state == "historical":
-                    continue
-                qualifier = {"mentioned": "提示", "negated": "描述未见", "uncertain": "不确定"}[state]
-                descriptions.append(f"{side}{label}（{qualifier}）")
-    if not descriptions:
+                matches.append((match.start(), match.end(), label))
+        previous_end = 0
+        for start, end, label in sorted(set(matches), key=lambda item: (item[0], -item[1], item[2])):
+            if start < previous_end:
+                continue
+            local_prefix = clause[previous_end:start]
+            sides = {SIDE_LABELS[item.lower()] for item in SIDE.findall(local_prefix)}
+            side = next(iter(sides)) if len(sides) == 1 else ""
+            state = mention_status(clause, start, end)
+            if AFTER_NEGATION.match(clause[end:]):
+                state = "negated"
+            if state == "mentioned" and (UNCERTAIN_PREFIX.search(local_prefix) or len(sides) > 1):
+                state = "uncertain"
+            previous_end = end
+            entry = {"label": label, "side": side, "status": state}
+            if state != "historical" and entry not in findings:
+                findings.append(entry)
+    if not findings:
         return None
+    findings = findings[:16]
+    qualifiers = {"mentioned": "提示", "negated": "描述未见", "uncertain": "不确定"}
     return {
         "id": EVIDENCE_ID, "kind": "image", "title": "MedGemma · 本地影像描述",
-        "value": "；".join(list(dict.fromkeys(descriptions))[:16]),
+        "findings": findings,
+        "value": "；".join(f"{item['side']}{item['label']}（{qualifiers[item['status']]}）" for item in findings),
         "detail": "从本地 MedGemma 读片草稿提取的标准影像线索。部位和确定性按本地描述记录，需结合原片及 YOLO 证据复核。",
     }
 
@@ -81,7 +97,10 @@ def review_locally(image_path):
     if not REVIEW_SLOT.acquire(blocking=False):
         return {"status": "busy", "model_id": MODEL}
     try:
-        bundle = Path(os.getenv("MMADS_MEDGEMMA_DIR") or ROOT / "test").resolve()
+        bundled_path = RUNTIME_ROOT / "test"
+        if not bundled_path.is_dir():
+            bundled_path = PROJECT_ROOT / "test"
+        bundle = Path(os.getenv("MMADS_MEDGEMMA_DIR") or bundled_path).resolve()
         runtime = "llama-mtmd-cli.exe" if os.name == "nt" else "llama-mtmd-cli"
         executable = bundle / "bin" / "llama" / runtime
         model = bundle / "models" / "medgemma-1.5-4b-it-UD-Q4_K_XL.gguf"

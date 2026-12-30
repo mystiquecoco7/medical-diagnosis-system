@@ -2,6 +2,7 @@ from io import BytesIO
 from hashlib import sha256
 from pathlib import Path
 import base64
+import cv2
 
 from PIL import UnidentifiedImageError
 from PIL import Image
@@ -15,6 +16,18 @@ import numpy as np
 IMAGE_EXTENSIONS = {"JPEG": ".jpg", "PNG": ".png", "WEBP": ".webp", "BMP": ".bmp"}
 MAX_IMAGE_BYTES = 12 * 1024 * 1024
 MAX_IMAGE_PIXELS = 16_000_000
+
+
+def read_chest_bgr(path):
+    """Decode via Python file I/O so Windows paths can contain non-ASCII characters."""
+    try:
+        payload = Path(path).read_bytes()
+        if not payload:
+            return None
+        return cv2.imdecode(np.frombuffer(payload, dtype=np.uint8),
+                            cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
+    except (OSError, cv2.error):
+        return None
 
 
 class ImageValidationError(ValueError):

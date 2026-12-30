@@ -339,20 +339,30 @@ class DiagnosisReportTests(TestCase):
         self.assertEqual(self.client.post('/api/clinical/account-profile', headers=pending_headers, json={'contact':'updated-doctor@example.invalid'}).status_code, 200)
         doctor_info = self.client.post('/api/getUserInfo', headers=pending_headers, json={'userId':pending['userId']}).json()['userInfo']
         self.assertEqual((doctor_info['displayName'],doctor_info['department'],doctor_info['userContact']), ('示例医师','呼吸内科','updated-doctor@example.invalid'))
-        created = self.client.post("/api/clinical/requests", headers=patient_headers, json={"doctor_id": self.doctor_id, "complaint": "否认发热、咳嗽，不伴有胸痛。", "consentAccepted": True}).json()
+        created = self.client.post("/api/clinical/requests", headers=patient_headers, json={"doctor_id": self.doctor_id,
+            "complaint": "否认发热、咳嗽，不伴有胸痛。", "imageBase64": self.encoded_image, "consentAccepted": True}).json()
         request_id = created["request_id"]
-        profile_payload.update(age='46 岁',history='更新的健康史')
+        profile_payload.update(history='更新的健康史')
         self.assertEqual(self.client.post('/api/clinical/profile', headers=patient_headers, json=profile_payload).status_code, 200)
         accessible = self.client.post('/api/searchKnownPatients',json={'query':''}).json()['data']
-        self.assertEqual((accessible[0]['patient_id'],accessible[0]['age'],accessible[0]['history']), (patient['userId'],'46 岁','更新的健康史'))
+        self.assertEqual((accessible[0]['patient_id'],accessible[0]['age'],accessible[0]['history']), (patient['userId'],'45 岁','更新的健康史'))
         self.assertEqual(self.client.post('/api/searchKnownPatients',json={'query':'Patient Test'}).json()['data'][0]['patient_id'],patient['userId'])
         detail = self.client.get(f"/api/clinical/requests/{request_id}").json()["data"]
-        self.assertEqual(detail['patient']['age'], '46 岁')
-        result = self.submit(texts=[detail["complaint"]], requestId=request_id, patient_name='旧表单姓名', patient_age='30', patient_history='旧资料')
+        self.assertEqual(detail['patient']['age'], '45 岁')
+        conflict = self.client.post("/api/multimodalDiagnosisSubmitTask", json={
+            "texts": [detail["complaint"]], "requestId": request_id, "patient_name": "旧表单姓名", "patient_age": "30"})
+        self.assertEqual(conflict.status_code, 409)
+        result = self.submit(texts=[detail["complaint"]], requestId=request_id, imageUseNote="本轮仅核对主诉")
         report_id = result["taskId"]
         self.assertEqual(result["data"]["assigned_patient_id"], patient["userId"])
         report = result['data']['report_data']
-        self.assertEqual((report['patient_name'],report['patient_age'],report['patient_history']), ('示例患者实名','46 岁','更新的健康史'))
+        self.assertEqual((report['patient_name'],report['patient_age'],report['patient_history']), ('示例患者实名','45 岁','更新的健康史'))
+        self.assertEqual(report["image_source"]["usage"], "omitted")
+        self.assertEqual(report["image_source"]["note"], "本轮仅核对主诉")
+        source_route = f"/api/clinical/report-images/{report_id}?source=submitted"
+        source = self.client.get(source_route)
+        self.assertEqual(source.json()["data"]["base64"], self.encoded_image.split(",", 1)[1])
+        self.assertEqual(self.client.get(source_route, headers=patient_headers).status_code, 403)
         symptoms = [card for card in result["data"]["evidence"] if card["title"] in ("发热", "咳嗽", "胸痛")]
         self.assertEqual(len(symptoms), 3)
         self.assertTrue(all(card["value"] == "疑似否认" for card in symptoms))
@@ -576,6 +586,31 @@ class DiagnosisReportTests(TestCase):
         self.assertEqual(self.client.get("/api/knowledge/favorites").json()["total"],0)
         self.assertFalse(self.client.post("/api/knowledge/search",json={"keyword":"Test"}).json()["entities"][0]["isFavorited"])
 
+    def test_knowledge_api_uses_the_same_roles_as_the_frontend(self):
+        for requested_role, actual_role in (("patient", "patient"), ("doctor", "doctor_pending"), ("doctor", "admin")):
+            with self.subTest(role=actual_role):
+                username = "KnowledgeTest-" + actual_role
+                credentials = {"userName": username, "userPassword": "KnowledgeQA-4729",
+                               "consentAccepted": True, "role": requested_role}
+                registration = self.client.post("/api/register", json=credentials).json()
+                self.assertEqual(registration["code"], 0)
+                if actual_role == "admin":
+                    with closing(self.backend.get_db()) as conn, conn:
+                        conn.execute("UPDATE users SET role='admin' WHERE user_id=?", (registration["userId"],))
+                login = self.client.post("/api/loginVerification", json={
+                    "userLoginKey": username, "userPassword": credentials["userPassword"],
+                }).json()["data"]
+                headers = {"Authorization": "Bearer " + login["accessToken"]}
+                search = self.client.post("/api/knowledge/search", headers=headers, json={})
+                if actual_role == "admin":
+                    self.assertEqual(search.status_code, 200)
+                    continue
+                self.assertEqual(search.status_code, 403)
+                for path in ("create", "favorite", "unfavorite", "search_pieces"):
+                    self.assertEqual(self.client.post(f"/api/knowledge/{path}", headers=headers, json={}).status_code, 403)
+                for path in ("download/example", "favorites"):
+                    self.assertEqual(self.client.get(f"/api/knowledge/{path}", headers=headers).status_code, 403)
+
     def test_image_failure_cleans_up_and_does_not_save_report(self):
         def fail_after_reading(path, _, *, progress=None):
             self.assertTrue(Path(path).is_file())
@@ -721,7 +756,8 @@ class DiagnosisReportTests(TestCase):
         def response(instruction, _payload, **_options):
             import json
             citation = "T1" if "区分主诉" in instruction else "I1"
-            return json.dumps({"summary": "示例", "limitation": "需复核", "evidence_ids": [citation]})
+            return json.dumps({"summary": "示例", "limitation": "需复核", "evidence_ids": [citation],
+                               "patient_summary": "检查说明", "patient_next_steps": "复诊说明"})
         with patch.object(agent, "_call_llm", side_effect=response) as call:
             self.assertEqual(agent.review_evidence(evidence, "quick")["calls"], 1)
             self.assertEqual(call.call_count, 1)
@@ -737,6 +773,18 @@ class DiagnosisReportTests(TestCase):
             self.assertEqual(partial["results"][-1]["role"], "诊疗建议拟定")
             self.assertEqual(partial["results"][-1]["status"], "completed")
             self.assertEqual(call.call_count, 3)
+        def without_next_steps(instruction, payload, **options):
+            fields = json.loads(response(instruction, payload, **options))
+            fields.pop("patient_next_steps")
+            return json.dumps(fields)
+
+        with patch.object(agent, "_call_llm", side_effect=without_next_steps):
+            partial = agent.review_evidence(evidence, "deep")
+        self.assertEqual(partial["status"], "partial")
+        with patch.object(agent, "_call_llm", side_effect=response) as call:
+            retried = agent.review_evidence(evidence, "deep", reusable=partial["results"])
+            self.assertEqual(retried["status"], "completed")
+            call.assert_called_once()
 
     def test_cloud_review_includes_structured_medgemma_and_refreshes_legacy_draft(self):
         complaint = "Synthetic confidential note: cough"
@@ -770,7 +818,8 @@ class DiagnosisReportTests(TestCase):
             else:
                 self.assertIn(card, cards)
                 reference = "MG1"
-            return json.dumps({"summary": "示例复核", "limitation": "请核对原片", "evidence_ids": [reference]})
+            return json.dumps({"summary": "示例复核", "limitation": "请核对原片", "evidence_ids": [reference],
+                               "patient_summary": "示例患者说明", "patient_next_steps": "请按医师安排复诊"})
 
         body = {"reportId": report_id, "mode": "deep", "consentAccepted": True}
         path = "/api/reviewDiagnosisReport"
@@ -816,7 +865,9 @@ class DiagnosisReportTests(TestCase):
             stream = self.client.get(f"/api/diagnosisReviewJobs/{report_id}/deep/events")
             self.assertIn("text/event-stream", stream.headers["content-type"])
             events = [json.loads(line[5:]) for line in stream.text.splitlines() if line.startswith("data:")]
-            versioned = {**result, "patient_draft_version": self.backend.PATIENT_DRAFT_VERSION}
+            self.assertRegex(events[-1]["result"]["cache_key"], r"^[0-9a-f]{64}$")
+            versioned = {**result, "patient_draft_version": self.backend.PATIENT_DRAFT_VERSION,
+                         "cache_key": events[-1]["result"]["cache_key"]}
             self.assertEqual(events[-1]["result"], {**versioned, "cached": False})
             cached = self.client.post("/api/diagnosisReviewJobs", json=body).json()["data"]
             self.assertEqual(cached["result"], {**versioned, "cached": True})
@@ -832,7 +883,13 @@ class DiagnosisReportTests(TestCase):
             if "patient_next_steps" in prompt:
                 fields.update(patient_summary="胸片上有一处需要进一步核对的影子。",
                               patient_directions="医生会结合症状核对影子可能的原因。",
-                              patient_next_steps="带上这次胸片和旧片，记录咳嗽持续多久及是否发热，复诊时一并告诉医生。")
+                              patient_next_steps="带上这次胸片和旧片，记录咳嗽持续多久及是否发热，复诊时一并告诉医生。",
+                              differential=[
+                                  {"title": "可核对的方向", "basis": "定位线索", "verification": "核对原片",
+                                   "evidence_ids": ["I3"]},
+                                  {"title": "只有分数的方向", "basis": "融合分数", "verification": "核对原片",
+                                   "evidence_ids": ["RF"]},
+                              ])
             return json.dumps(fields)
 
         with patch.object(agent, "_call_llm", side_effect=response) as call:
@@ -842,6 +899,7 @@ class DiagnosisReportTests(TestCase):
         self.assertIn("需要进一步核对的影子", summary["patient_summary"])
         self.assertIn("可能的原因", summary["patient_directions"])
         self.assertIn("带上这次胸片和旧片", summary["patient_next_steps"])
+        self.assertEqual([item["title"] for item in summary["differential"]], ["可核对的方向"])
 
     def test_care_update_uses_current_assessment_and_prior_evidence_without_changing_report(self):
         report_id = self.submit(texts=["仅本机保留的原始主诉，咳嗽三天"], patient_name="示例患者", patient_age="44")['taskId']
@@ -882,6 +940,171 @@ class DiagnosisReportTests(TestCase):
         report = self.client.post("/api/getDiagnosisReportEvidence", json={"reportId": report_id}).json()["data"]
         self.assertIsNone(report["publication"])
         self.assertIsNone(report["care_draft"])
+
+    def test_diagnostic_rounds_survive_reopening_and_publication(self):
+        report_id = self.submit(texts=["发热伴咳嗽三天"])["taskId"]
+        progress = {"status": "awaiting_checks", "check_plan": "核对模拟检查结果",
+                    "directions": [{"title": "测试方向A", "decision": "retained"},
+                                   {"title": "测试方向B", "decision": "deferred"}]}
+        body = {"reportId": report_id, "expectedVersion": 0, "conclusion": "原因待明确",
+                "followup": "模拟首次复查结果", "progress": progress, "consentAccepted": True}
+        save = "/api/clinical/diagnostic-round"
+        legacy = "/api/confirmDiagnosisGuidance"
+        publish = "/api/associateDiagnosisReport"
+
+        def snapshot():
+            return self.client.post("/api/getDiagnosisReportEvidence", json={"reportId": report_id}).json()["data"]
+
+        first = self.client.post(save, json=body).json()["data"]
+        self.assertEqual(first["revision"], 1)
+        self.assertEqual(self.client.post(save, json=body).status_code, 409)
+        self.assertEqual(snapshot()["diagnostic_rounds"][0]["followup"], body["followup"])
+        self.assertEqual(snapshot()["diagnostic_rounds"][0]["directions"][1]["decision"], "deferred")
+
+        def cloud_response(_prompt, payload, **_options):
+            context = json.loads(payload)["diagnostic_progress"]
+            self.assertEqual(context["intent"], "reassess")
+            self.assertEqual(context["previous_rounds"][0]["followup"], body["followup"])
+            self.assertEqual(context["directions"][0]["decision"], "retained")
+            return json.dumps({"check_plan": "模拟更新检查计划", "patient_next_steps": "模拟复评建议"})
+
+        body = {**body, "progress": {**progress, "revision": 1, "intent": "reassess"}}
+        with patch.object(self.backend.llm_brain, "api_key", "test-only"), patch.object(
+            self.backend.llm_brain, "_call_llm", side_effect=cloud_response,
+        ):
+            updated = self.client.post("/api/clinical/report-advice-update", json=body).json()
+        self.assertEqual(updated["round"]["revision"], 2)
+        self.assertEqual(snapshot()["diagnostic_rounds"][0]["draft"]["check_plan"], "模拟更新检查计划")
+
+        def issue(payload, version, label):
+            request = {**payload, "confirmed": True, "temporary": True, "advice": "测试报告说明"}
+            self.assertEqual(self.client.post(legacy, json={**payload, "expectedRevision": payload["progress"]["revision"],
+                                                            "diagnosticStatus": payload["progress"]["status"]}).status_code, 200)
+            response = self.client.post(publish, json=request)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()["version"], version)
+            self.assertEqual(snapshot()["publication"]["diagnostic_status_label"], label)
+
+        issue({**body, "progress": {**progress, "revision": 2}}, 1, "待补充检查")
+        issue({**body, "progress": {"status": "no_abnormality", "revision": 3},
+               "expectedVersion": 1, "conclusion": "未见异常", "followup": "模拟复评未见异常"}, 2, "未见明确异常")
+        rounds = snapshot()["diagnostic_rounds"]
+        self.assertEqual([item["revision"] for item in rounds], [4, 3, 2, 1])
+        self.assertEqual(rounds[0]["followup"], "模拟复评未见异常")
+        self.assertEqual(rounds[-1]["check_plan"], progress["check_plan"])
+
+    def test_direction_review_uses_prior_checks_and_cannot_change_doctor_decisions(self):
+        rid = self.submit(texts=["模拟症状"])["taskId"]
+        path = "/api/clinical/report-advice-update"
+        directions = [{"title": "方向甲", "decision": "retained"}, {"title": "方向乙", "decision": "deferred"}]
+        body = {"reportId": rid, "expectedVersion": 0, "conclusion": "原因待明确", "consentAccepted": True,
+                "progress": {"status": "awaiting_checks", "directions": directions, "intent": "report"}}
+        contexts = []
+
+        def respond(prompt, payload, **opts):
+            contexts.append(json.loads(payload)["diagnostic_progress"])
+            return json.dumps({"check_plan": "核对模拟检查", "update_note": "模拟复评记录",
+                "patient_next_steps": "模拟下一步建议", "direction_reviews": [
+                    {"ref": key, "effect": "weakens", "reason": "本轮证据不足", "next": "对照前次记录"}
+                    for key in ["D1", "D2", "D1", "D8"]]})
+
+        with patch.object(self.backend.llm_brain, "api_key", "test-only"), patch.object(
+                self.backend.llm_brain, "_call_llm", side_effect=respond):
+            first = self.client.post(path, json=body).json()["round"]
+            self.assertEqual(contexts[0]["intent"], "plan")
+            body["progress"].update(revision=first["revision"], checks=[
+                {"title": "模拟检查", "status": "planned", "result": "模拟结果", "id": "private-id"}])
+            self.assertEqual(self.client.post(path, json=body).status_code, 422)
+            body["progress"]["checks"][0]["status"] = "completed"
+            second = self.client.post(path, json=body).json()["round"]
+            self.assertEqual(contexts[1]["intent"], "reassess")
+            self.assertNotIn("private-id", str(contexts[1]))
+            self.assertEqual([item["title"] for item in second["draft"]["direction_reviews"]], ["方向甲"])
+            self.assertEqual(second["directions"][0]["decision"], "retained")
+            body["progress"].update(revision=second["revision"], status="confirmed", checks=[])
+            body["conclusion"] = "医生确认的模拟结论"
+            last = self.client.post(path, json=body).json()["round"]
+            self.assertEqual(contexts[2]["intent"], "report")
+            self.assertEqual(contexts[2]["previous_rounds"][-1]["completed_checks"][0]["result"], "模拟结果")
+            self.assertNotIn("direction_reviews", last["draft"])
+            self.assertEqual(last["status"], "confirmed")
+
+    def test_same_name_does_not_bypass_demographic_checks(self):
+        patient = self.client.post("/api/register", json={
+            "userName": "Namesake", "userPassword": "ExampleQA-4729", "role": "patient", "consentAccepted": True,
+        }).json()["userId"]
+        token = self.client.post("/api/loginVerification", json={
+            "userLoginKey": patient, "userPassword": "ExampleQA-4729",
+        }).json()["data"]["accessToken"]
+        headers = {"Authorization": "Bearer " + token}
+        self.client.post("/api/clinical/profile", headers=headers, json={"full_name": "同名患者", "sex": "女", "age": "20"})
+        with closing(self.backend.get_db()) as conn, conn:
+            conn.execute("INSERT INTO patient_links VALUES (?,?,?,'approved',1,1)", ("check-link", self.doctor_id, patient))
+        rid = self.submit(texts=["示例"], patient_name="同名患者", patient_sex="男", patient_age="65 岁")["taskId"]
+        response = self.client.post("/api/associateDiagnosisReport", json={
+            "reportId": rid, "patientId": patient, "confirmed": True, "conclusion": "影像需人工核对", "advice": "测试说明",
+        })
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("性别、年龄", response.json()["detail"])
+        self.assertEqual(self.client.get("/api/clinical/published", headers=headers).json()["data"], [])
+
+    def test_failed_cloud_reassessment_keeps_round_and_retry_reuses_revision(self):
+        rid = self.submit(texts=["咳嗽"])["taskId"]
+        body = {"reportId": rid, "conclusion": "待进一步核对", "followup": "合成复查结果", "consentAccepted": True,
+                "progress": {"intent": "reassess", "checks": [{"id": "demo", "title": "测试检查", "result": "测试结果"}]}}
+        path = "/api/clinical/report-advice-update"
+        with patch.object(self.backend.llm_brain, "api_key", "test-only"), patch.object(
+            self.backend.llm_brain, "_call_llm", side_effect=[self.backend.CloudResponseError("timeout"),
+                json.dumps({"update_note": "测试复评依据", "patient_next_steps": "模拟复诊说明"})],
+        ):
+            failed = self.client.post(path, json=body)
+            self.assertEqual(failed.status_code, 504)
+            saved = failed.json()["detail"]["round"]
+            self.assertEqual(saved["checks"][0]["result"], "测试结果")
+            body["progress"]["revision"] = saved["revision"]
+            retry = self.client.post(path, json=body).json()
+            self.assertEqual(retry["round"]["revision"], saved["revision"])
+        snapshot = self.client.post("/api/getDiagnosisReportEvidence", json={"reportId": rid}).json()["data"]
+        self.assertEqual(len(snapshot["diagnostic_rounds"]), 1)
+        self.assertEqual(snapshot["diagnostic_rounds"][0]["draft"]["update_note"], "测试复评依据")
+
+    def test_parser_preserves_new_events_and_finding_laterality(self):
+        report = self.submit(texts=["否认发热，咳嗽已持续3天。从未吸烟。左胸痛。体温38.5。"])["data"]
+        mentions = report["vitals"]["symptom_mentions"]
+        self.assertEqual({item["term"]: item["status"] for item in mentions},
+                         {"发热": "negated", "咳嗽": "mentioned", "吸烟": "negated", "左胸": "mentioned", "胸痛": "mentioned"})
+        measurement = next(item for item in report["vitals"]["measurements"] if item["key"] == "temperature")
+        self.assertEqual(measurement["value"], "38.5")
+        self.assertTrue(measurement["unit_pending"])
+        card = self.backend.medgemma_evidence({"status": "completed",
+            "text": "FINDINGS: No pneumothorax, small right pleural effusion."})
+        self.assertEqual(card["findings"], [{"label": "气胸", "side": "", "status": "negated"},
+                                         {"label": "胸腔积液", "side": "右侧", "status": "mentioned"}])
+
+    def test_guidance_distinguishes_uncertain_diagnosis_from_negative_secondary_finding(self):
+        options = self.backend.guideline_options
+        self.assertFalse(options("社区获得性肺炎，尚未确诊", "45 岁", "confirmed")["sources"])
+        self.assertTrue(options("社区获得性肺炎，未见胸腔积液", "45 岁", "confirmed")["sources"])
+        self.assertFalse(options("社区获得性肺炎", "45 岁", "pending")["sources"])
+        self.assertTrue(options("疑似肺癌", "45 岁", "awaiting_checks")["sources"])
+
+    def test_no_box_screening_distinguishes_unreported_status_and_current_symptoms(self):
+        for text, expected_summary, needs_assessment in (
+            ("", "未填写主诉", False), ("无明显不适", "主诉自述无明显不适", False),
+            ("咳嗽四天", "当前提及：咳嗽", True),
+        ):
+            self.workflow.execute_workflow.return_value = {
+                "rule_based_nlp_layer": self.backend.rule_analyzer.analyze_symptoms(text),
+                "image_ai_layer": {"resnet18_pneumonia_probability": "1.3%"},
+                "yolo_layer": {"status": "completed", "boxes": []},
+            }
+            result = self.submit(texts=[text], imageBase64=self.encoded_image)["data"]
+            summary = next(card["value"] for card in result["evidence"] if card["id"] == "S1")
+            self.assertIn(expected_summary, result["text_summary"])
+            self.assertEqual("主诉有当前线索" in summary, needs_assessment)
+        regions = [{"class_name": "Pneumothorax", "confidence": 0.55}]
+        rows = self.backend.align_evidence([], regions, [], "analyzed", "completed", {}, None)
+        self.assertEqual(rows[0]["localization_status"], "tentative")
 
     def test_care_update_accepts_cloud_lists_and_reports_provider_failures(self):
         report_id = self.submit(texts=["测试主诉"], patient_name="示例患者")["taskId"]

@@ -58,6 +58,7 @@ onMounted(load);
       :open="route.query.report === latest.report_id || undefined">
       <summary><span>{{ latest.conclusion || '医师报告' }}</span><small>{{ latest.doctor_name }} · {{ latest.published_at }}</small></summary>
       <div class="history-body">
+        <p v-if="selected.diagnostic_status_label">{{ selected.diagnostic_status_label }}</p>
         <PatientReportExplanation :conclusion="selected.conclusion" :summary="selected.patient_explanation?.summary"
           :directions="selected.patient_explanation?.directions" :advice="selected.advice" />
         <ul v-if="selected.guideline_sources?.length" class="sources">

@@ -18,10 +18,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from modules.diagnosis_engine.regional_fusion import (  # noqa: E402
-    LABELS, MODEL_ID, RegionalFusionNet, complaint_tokens, normalized_regions, region_features, resnet_grid,
+    LABELS, MODEL_ID, VOCAB_SHA256, RegionalFusionNet, complaint_tokens, normalized_regions, region_features, resnet_grid,
 )
 from modules.image_analysis.image_processor import PREPROCESS_PROFILE, prepare_chest_image  # noqa: E402
 from utils.file_utils import get_file_hash  # noqa: E402
+from utils.project_paths import RUNTIME_ROOT, local_file  # noqa: E402
 
 
 def read_pairs(directory):
@@ -45,12 +46,12 @@ def read_pairs(directory):
     return pairs
 
 
-def feature_dataset(directory, weights, pairs):
+def feature_dataset(directory, weights, pairs, *, image_archive=None):
     encoder = models.resnet18(weights=None, num_classes=2).eval()
     encoder.load_state_dict(torch.load(weights, weights_only=True, map_location="cpu"))
     transform = transforms.Compose([transforms.ToTensor(), transforms.Normalize([.485, .456, .406], [.229, .224, .225])])
     globals_, regions_ = [], []
-    with ZipFile(directory / "image.zip") as archive, torch.inference_mode():
+    with ZipFile(image_archive or directory / "image.zip") as archive, torch.inference_mode():
         for offset in range(0, len(pairs), 24):
             batch = pairs[offset:offset + 24]
             pixels = []
@@ -122,10 +123,10 @@ def fit(mode, dataset, splits, epochs, seed):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", required=True, type=Path)
-    parser.add_argument("--weights", type=Path, default=ROOT / "models" / "pneumonia_resnet18.pth")
-    parser.add_argument("--detector", type=Path, default=ROOT / "models" / "chestx10_v1.pt")
-    parser.add_argument("--output", type=Path, default=ROOT / "models" / "regional_fusion_v1.pt")
-    parser.add_argument("--metrics", type=Path, default=ROOT / ".local-run" / "regional-fusion-metrics.json")
+    parser.add_argument("--weights", type=Path, default=local_file("models/pneumonia_resnet18.pth"))
+    parser.add_argument("--detector", type=Path, default=local_file("models/chestx10_v1.pt"))
+    parser.add_argument("--output", type=Path, default=RUNTIME_ROOT / "models" / "regional_fusion_v1.pt")
+    parser.add_argument("--metrics", type=Path, default=RUNTIME_ROOT / ".local-run" / "regional-fusion-metrics.json")
     parser.add_argument("--epochs", type=int, default=18)
     parser.add_argument("--threads", type=int, default=6)
     parser.add_argument("--seed", type=int, default=42)
@@ -142,6 +143,7 @@ def main():
         if mode == "fusion":
             args.output.parent.mkdir(parents=True, exist_ok=True)
             torch.save({"model_id": MODEL_ID, "state_dict": state, "labels": list(LABELS),
+                        "vocab_sha256": VOCAB_SHA256,
                         "features": {"resnet18_sha256": get_file_hash(str(args.weights), "sha256"),
                                      "yolo_sha256": get_file_hash(str(args.detector), "sha256"),
                                      "preprocessing": PREPROCESS_PROFILE}}, args.output)

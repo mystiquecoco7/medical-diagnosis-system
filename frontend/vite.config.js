@@ -1,4 +1,5 @@
 import { fileURLToPath, URL } from 'node:url'
+import { existsSync } from 'node:fs'
 
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
@@ -25,9 +26,17 @@ console.log("──────────────────────�
 console.log();
 
 const apiProxy = process.env.MMADS_API_PROXY_TARGET || 'http://127.0.0.1:8000';
+const frontendDir = fileURLToPath(new URL('./', import.meta.url));
+const runtimeDir = new URL('../../MMADS_runtime/', import.meta.url);
+const sharedDependencies = fileURLToPath(new URL('../../node_modules/', import.meta.url));
+const useSharedRuntime = existsSync(runtimeDir) && existsSync(sharedDependencies);
 
 // https://vite.dev/config/
 export default defineConfig({
+  ...(useSharedRuntime ? {
+    cacheDir: fileURLToPath(new URL('.vite/', runtimeDir)),
+    build: { outDir: fileURLToPath(new URL('frontend/dist/', runtimeDir)), emptyOutDir: true },
+  } : {}),
   plugins: [
     vue(),
     vueDevTools(),
@@ -42,6 +51,9 @@ export default defineConfig({
     port: 8092, // 指定启动端口
     open: false,
     proxy: { '/api': apiProxy },
+    ...(useSharedRuntime ? {
+      fs: { allow: [frontendDir, sharedDependencies, fileURLToPath(new URL('.vite/', runtimeDir))] },
+    } : {}),
   },
   preview: { proxy: { '/api': apiProxy } },
   // logger: {

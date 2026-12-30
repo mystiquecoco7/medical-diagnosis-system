@@ -3,14 +3,11 @@
 <!-- 创建日期：2025年05月07日 -->
 <!-- 修改日期：2025年05月07日 -->
 <script>
-import "@/assets/js/bootstrap.bundle.min.js";
-import "@/assets/js/all.js";
-import "@/assets/js/page.js";
 import "@/assets/css/bootstrap.min.css";
 import "@/assets/css/styles.css";
 import "@/assets/css/rainbow_text.css";
-import { loginVerification, setToken, setCookie, getCookie, convertBlobToBase64 } from "@/api/api";
-import { errHandle, msgHandle, successHandle, openNewTab } from "@/utils/tools";
+import { loginVerification, setToken, setCookie } from "@/api/api";
+import { msgHandle, successHandle, openNewTab } from "@/utils/tools";
 
 export default
 {

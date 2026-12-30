@@ -66,16 +66,12 @@ right:0;left:0;
  z-index:0;
  box-shadow: 0 0 15px 9px #00000096;
 }
-.login-reg-panel input[type="radio"]{
- position:relative;
- display:none;
-}
+
 
 .login-reg-panel{
  color: #4A403A;
 }
-.login-reg-panel #label-login,
-.login-reg-panel #label-register{
+.login-reg-panel #label-login{
  border:1px solid #9E9E9E;
  padding:5px 5px;
  width:150px;
@@ -86,14 +82,7 @@ right:0;left:0;
  font-weight: 600;
  font-size: 18px;
 }
-.login-info-box{
- width:30%;
- padding:0 50px;
- top:20%;
- left:0;
- position:absolute;
- text-align:left;
-}
+
 .register-info-box{
  width:30%;
  padding:0 50px;
@@ -103,10 +92,7 @@ right:0;left:0;
  text-align:left;
 
 }
-.right-log{right:50px !important;}
-
-.login-show,
-.register-show{
+.login-show{
  z-index: 1;
  display:none;
  opacity:0;
@@ -144,26 +130,6 @@ right:0;left:0;
  padding:10px 0;
 }
 
-.register-show input[type="text"], .register-show input[type="password"]{
- width: 100%;
- display: block;
- margin:20px 0;
- padding: 15px;
- border: 1px solid #b5b5b5;
- outline: none;
-}
-.register-show input[type="button"] {
- max-width: 150px;
- width: 100%;
- background: #444444;
- color: #f9f9f9;
- border: none;
- padding: 10px;
- text-transform: uppercase;
- border-radius: 2px;
- float:right;
- cursor:pointer;
-}
 .credit {
  position:absolute;
  bottom:10px;

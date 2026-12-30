@@ -6,6 +6,8 @@ __pycache__/
 *.pyo
 node_modules/
 .local-run/
+.vite/
+config/email_config.json
 
 # 本地 Python 环境（体积巨大，不入库）
 .conda/

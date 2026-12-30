@@ -1,14 +1,15 @@
 # modules/diagnosis_engine/workflow.py
 from typing import Dict, Any
 from threading import Lock
-import cv2
 from utils.logger import medical_log
 from modules.image_analysis.image_processor import MedicalImageProcessor, PREPROCESS_PROFILE
 from utils.file_utils import get_file_hash
+from utils.image_reader import read_chest_bgr
 from modules.image_analysis.image_classifier import ChestPneumoniaClassifier
 from modules.text_analysis.clinical_text_analyzer import ClinicalTextAnalyzer
 from modules.image_analysis.yolo_detector import PneumoniaDetector
 from modules.diagnosis_engine.regional_fusion import load_fusion, predict_scores
+from modules.diagnosis_engine.complaint_correction import load_effusion_experiment
 
 class MultimodalDiagnosisWorkflow:
     def __init__(self):
@@ -28,7 +29,9 @@ class MultimodalDiagnosisWorkflow:
             "yolo_candidate_threshold": 0.15,
         }
         self.fusion = load_fusion(self.model_versions, self.image_classifier.device)
+        self.effusion_experiment = None
         if self.fusion is not None:
+            self.effusion_experiment = load_effusion_experiment(self.model_versions, self.image_classifier.device)
             medical_log("九类区域图文融合权重已加载", "info")
         medical_log("本地影像与主诉分析已就绪", "info")
 
@@ -55,7 +58,7 @@ class MultimodalDiagnosisWorkflow:
                 resnet_score, grid = self.image_classifier.predict_with_grid(enhanced_img)
                 # Grad-CAM 阴阳均生成（清单 P0#1）：不再用 >=50 门槛，阳性/阴性分数都出图
                 # 供医师核对模型关注点；read 失败返回 None 时由 get_heatmap_base64 内部回退到预处理图。
-                original = cv2.imread(image_path, cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
+                original = read_chest_bgr(image_path)
                 attention = self.image_classifier.get_heatmap_base64(enhanced_img, original)
             except Exception as error:
                 medical_log(f"ResNet18 补充分支暂不可用：{type(error).__name__}", "warning")
@@ -75,7 +78,8 @@ class MultimodalDiagnosisWorkflow:
             try:
                 width, height = yolo_result.get("image_size", (1, 1))
                 fusion = predict_scores(self.fusion, grid, yolo_result.get("boxes", []), width, height,
-                                        patient_complaint, progress=progress)
+                                        patient_complaint, progress=progress,
+                                        experiment=self.effusion_experiment)
             except (RuntimeError, ValueError):
                 fusion = {"status": "unavailable", "reason": "inference_failed"}
                 medical_log("区域融合推理失败，保留独立影像和主诉证据", "warning")

@@ -80,7 +80,7 @@ def run(dataset, limit, cloud_mode):
             for index, item in enumerate(cases):
                 filename = item['file_name']
                 image = 'data:image/png;base64,' + base64.b64encode((dataset / filename).read_bytes()).decode('ascii')
-                complaint = '否认发热、咳嗽，不伴有胸痛。' if index == 0 else '咳嗽 3 天，体温 38.5℃，否认胸痛。'
+                complaint = '否认发热、咳嗽，不伴有胸痛。' if index == 0 else '咳嗽、气短 3 天，体温 38.5℃，否认胸痛。'
                 request_id = post('clinical/requests', {'doctor_id': doctor_id, 'complaint': complaint, 'imageBase64': image,
                                   'consentAccepted': True}, patient)['request_id']
                 detail = client.get('/api/clinical/requests/' + request_id, headers=doctor).json()['data']
@@ -102,6 +102,13 @@ def run(dataset, limit, cloud_mode):
                 reopened = post('getDiagnosisReportEvidence', {'reportId':report_id}, doctor)['data']
                 assert reopened['report_data']['alignment'] == alignment
                 assert reopened['report_data']['text_summary'] == data['report_data']['text_summary']
+                fusion = data['report_data']['regional_fusion']
+                assert reopened['report_data']['regional_fusion'] == fusion
+                assert len(fusion['scores']) == 9
+                experiment = fusion['effusion_experiment']
+                assert experiment['research_only'] and experiment['class'] == 'PleuralEffusion'
+                assert experiment['cues'] == ([] if index == 0 else ['dyspnea'])
+                assert experiment['model_id'] not in json.dumps(reopened['evidence'])
                 assert client.post('/api/exportReportPDF', headers=patient, json={'reportId':report_id}).status_code == 404
                 print('CASE', filename, 'labels=', ','.join(sorted(set(item['syms']))) or 'unannotated',
                       'score=', data['resnet_score'], 'boxes=', len(data['yolo_boxes']),
@@ -135,6 +142,7 @@ def run(dataset, limit, cloud_mode):
                 reports.append(report_id)
             visible = client.get('/api/clinical/published', headers=patient).json()['data']
             assert len(visible) == len(reports)
+            assert 'effusion_experiment' not in json.dumps(visible)
             histories = client.get('/api/clinical/published', params={'patient_id':patient_id}, headers=doctor).json()['data']
             assert len(histories) == len(reports) and all(row['image_preview'] for row in histories)
             assert not client.get('/api/clinical/published', headers=outsider).json()['data']

@@ -76,68 +76,67 @@ const cloudNotice = computed(() => {
 });
 const modeLabel = computed(() => modes.find(item => item.id === props.reviewMode)?.label || '云端分析');
 const hasMedgemmaEvidence = computed(() => props.evidence.some(card => card.id === 'MG1'));
-const highestFusionScore = computed(() => props.regionalFusion?.scores?.reduce(
-  (highest, finding) => !highest || finding.score > highest.score ? finding : highest, null));
-const localizedFindings = computed(() => regionGroups.value.filter(group => group.regular).map(group => group.label));
-// 三源矩阵（清单 #5/#6/#7）：九类全量，每类合并影像框、主诉线索、融合分与 MG1 提及
-const officialFindings = computed(() => props.alignment.filter(row => row.official_count || (row.max_confidence ?? 0) >= 0.5).map(row => row.label));
-const highestConsistentScore = computed(() => {
-  const scores = props.regionalFusion?.scores || [];
-  if (!officialFindings.value.length) return highestFusionScore.value;
-  return scores.filter(item => officialFindings.value.includes(item.label))
-    .reduce((highest, finding) => !highest || finding.score > highest.score ? finding : highest, null);
-});
-const scoreTier = value => value >= 0.5 ? 'official' : value >= 0.3 ? 'tentative' : 'low';
-// MG1 是本地 MedGemma 的英文读片原文，中文类别名直接 includes 永远匹配不上，
-// 导致三源矩阵的 MG1 列恒为 ○（形同虚设）。这里按中英对照词表匹配，
-// 并跳过「no / without / no evidence of」这类否定表述。
-const MG_TERMS = {
-  '心影增大': ['cardiomegaly', 'enlarged cardiac', 'cardiac silhouette'],
-  '胸腔积液': ['pleural effusion', 'effusion'],
-  '肺实变': ['consolidation'],
-  '肺不张': ['atelectasis'],
-  '气胸': ['pneumothorax'],
-  '肺水肿': ['pulmonary edema', 'edema'],
-  '骨折': ['fracture'],
-  '结节或肿块': ['nodule', 'mass'],
-  '肺气肿': ['emphysema'],
-};
-function medgemmaMentions(text, label) {
-  const source = String(text || '').toLowerCase();
-  if (!source) return false;
-  return (MG_TERMS[label] || []).some(term => {
-    let index = source.indexOf(term);
-    while (index >= 0) {
-      const head = source.slice(Math.max(0, index - 48), index);
-      if (!/(no|without|absent|negative for|no evidence of)\s*$/.test(head)) return true;
-      index = source.indexOf(term, index + term.length);
-    }
-    return false;
-  });
+const screening = computed(() => props.evidence.find(card => card.id === 'S1'));
+const officialFindings = computed(() => props.alignment.filter(row =>
+  row.official_count > 0
+).map(row => row.label));
+const highestConsistentScore = computed(() => (props.regionalFusion?.scores || [])
+  .filter(item => officialFindings.value.includes(item.label))
+  .reduce((highest, finding) => !highest || finding.score > highest.score ? finding : highest, null));
+const coverage = computed(() => props.regionalFusion?.coverage);
+const experiment = computed(() => props.regionalFusion?.effusion_experiment);
+const cueNames = { chest_pain: '胸痛', dyspnea: '呼吸困难或气短' };
+const findingKeys = { PleuralEffusion: ['Effusion'], NoduleMass: ['Nodule', 'Mass'] };
+const reviewTerms = computed(() => (coverage.value?.review_only || [])
+  .map(item => item.term + '（' + item.reason + '）').join('、'));
+
+function medgemmaFindingStatus(label) {
+  const card = props.evidence.find(card => card.id === 'MG1');
+  if (Array.isArray(card?.findings)) {
+    const labels = {mentioned: '提示', negated: '描述未见', uncertain: '不确定'};
+    return [...new Set(card.findings.filter(item => item.label === label)
+      .map(item => labels[item.status]).filter(Boolean))].join(' / ') || '未提取';
+  }
+  const descriptions = card?.value;
+  const matching = String(descriptions || '').split('；')
+    .map(item => item.replace(/^(左侧|右侧|双侧)/, ''))
+    .filter(item => item.startsWith(label + '（'));
+  const states = ['提示', '描述未见', '不确定']
+    .filter(state => matching.includes(label + '（' + state + '）'));
+  return states.join(' / ') || '未提取';
 }
+
 const sourceMatrix = computed(() => {
   const scores = props.regionalFusion?.scores || [];
   if (!scores.length) return [];
-  const byLabel = new Map((props.alignment || []).map(row => [row.label, row]));
-  const mgText = props.localMedgemma?.status === 'completed' ? (props.localMedgemma.text || '') : '';
   return scores.map(item => {
-    const row = byLabel.get(item.label);
-    const imageOn = !!(row && (row.official_count || row.regular_count || row.candidate_count));
-    const textOn = Math.abs(item.complaint_delta || 0) > 1e-6 || (row && row.text_status && row.text_status !== '未明确提及');
-    const mgOn = medgemmaMentions(mgText, item.label);
+    const keys = [item.class, ...(findingKeys[item.class] || [])];
+    const matches = props.alignment.filter(row => keys.includes(row.class_name) || row.label === item.label);
+    const total = key => matches.reduce((n, row) => n + (row[key] || 0), 0);
+    const findings = [
+      [total('official_count'), '正式'],
+      [total('tentative_count') || Math.max(0, total('regular_count') - total('official_count')), '待复核'],
+      [total('candidate_count'), '低置信候选'],
+    ].filter(([count]) => count > 0);
+    const review = new Set(matches.flatMap(row => [
+      ...(row.context_terms || []), ...(row.qualified_context || []),
+      ...(row.text_status && row.text_status !== '未明确提及' ? [row.text_status] : []),
+    ]));
+    const scored = item.scoring_terms?.join('、');
+    for (const term of item.scoring_terms || []) review.delete(term);
+    const text = [scored && scored + '（评分）', review.size && [...review].join('、') + '（核对）']
+      .filter(Boolean).join(' / ');
     return {
-      ...item,
-      tier: scoreTier(item.score),
-      image: row ? (row.official_count ? `正式 ${row.official_count} 处` :
-        row.regular_count ? `待复核 ${row.regular_count} 处` :
-        row.candidate_count ? `候选 ${row.candidate_count} 处` : '暂无对应定位') : '暂无对应定位',
-      imageOn, textOn, mgOn,
-      cues: props.regionalFusion?.mentioned_cues || [],
+      ...item, imageOn: !!findings.length,
+      image: findings.map(([count, label]) => label + ' ' + count + ' 处').join(' / ') || '暂无对应定位',
+      textOn: !!scored || Math.abs(item.complaint_delta || 0) > 1e-6,
+      text: text || (item.complaint_delta ? '已有修正' : '—'),
+      mgState: medgemmaFindingStatus(item.label),
     };
   });
 });
 // N1/N2 双向交叉注意力对齐：词 × ROI 热格，展示模型内部「词→区域」对齐偏向
-const mg1Enabled = computed(() => props.localMedgemma?.status === 'completed' && !!props.localMedgemma?.text);
+const mg1Enabled = computed(() => props.localMedgemma?.status === 'completed' || hasMedgemmaEvidence.value);
 const attentionData = computed(() => props.regionalFusion?.attention || null);
 const ablationData = computed(() => props.regionalFusion?.ablation || null);
 // #6 第7框（双向交叉注意力）增益对照：仅影像 / 无交叉注意力 / 完整融合三组真实前向
@@ -151,7 +150,7 @@ const attentionSentence = computed(() => {
   const peak = attentionData.value?.peak;
   if (!peak) return '';
   const pct = (peak.weight * 100).toFixed(0);
-  return `主诉「${peak.word}」把约 ${pct}% 的注意力分配给了第 ${peak.region} 号${peak.region_label}框（置信 ${(peak.confidence * 100).toFixed(1)}%）。`;
+  return `第 ${peak.region} 号${peak.region_label}框对「${peak.word}」的注意力权重约为 ${pct}%。`;
 });
 function attentionHeat(weight) {
   const ratio = attentionMax.value ? weight / attentionMax.value : 0;
@@ -186,7 +185,7 @@ function previewRegion(region) {
 function needsUpdatedDraft(mode) {
   const saved = props.savedReviews[mode];
   return props.cloudAvailable && saved && ((hasMedgemmaEvidence.value && !saved.medgemma_included) ||
-    (mode === 'deep' && !saved.patient_draft_version));
+    (saved.patient_draft_version || 0) < 2);
 }
 const canView = mode => props.savedReviews[mode] && !needsUpdatedDraft(mode);
 const canStart = mode => !props.pendingMode && (canView(mode) || (!props.reconnectMode && props.cloudAvailable));
@@ -249,6 +248,7 @@ function selectCard(id) {
       <span v-if="elapsed !== null" class="metric">本地分析 {{ elapsed }} ms</span>
     </div>
     <p class="report-status" role="status">{{ publication ? `正式报告已发布 · 第 ${publication.version} 版` : '当前为 AI 筛查草稿 · 请由医生填写结论并发布正式报告' }}</p>
+    <p v-if="screening" class="notice" role="status">{{ screening.value }}</p>
     <p v-if="warning" class="notice" role="status">{{ warning }}</p>
     <section v-if="regionalFusion && regionalFusion.status !== 'skipped'" class="fusion-panel" aria-label="自研多模态融合结果">
       <h3>九类异常评分</h3>
@@ -256,29 +256,33 @@ function selectCard(id) {
         <dl class="fusion-inputs">
           <div><dt title="ResNet18 整图 7×7 特征网格，共 49 个图像 token">全局网格 <span class="hint" aria-label="ResNet18 整图 7×7 特征网格">?</span></dt><dd>49</dd></div>
           <div><dt>ROI 区域</dt><dd>{{ regionalFusion.roi_count }}</dd></div>
-          <div><dt>主诉线索</dt><dd>{{ regionalFusion.complaint_tokens }}</dd></div>
+          <div><dt>进入评分的主诉词</dt><dd>{{ regionalFusion.complaint_tokens }}</dd></div>
         </dl>
         <p v-if="!regionalFusion.roi_count || !regionalFusion.complaint_tokens">
           {{ !regionalFusion.roi_count ? '无可用定位框，使用整图特征。' : '' }}
-          {{ !regionalFusion.complaint_tokens ? '没有识别到可编码的主诉线索，本次分数由影像支路给出。' : '' }}
+          {{ !regionalFusion.complaint_tokens ? '本次分数由影像支路给出。' : '' }}
         </p>
-        <p class="score-guide" v-if="regionalFusion.scores.some(finding => finding.image_score != null)"><i aria-hidden="true" /> 刻线为影像基线，蓝色条为融合分数（≥0.5 正式 / 0.3–0.5 待复核 / <0.3 低）。分数供医师复核。</p>
-        <p class="score-guide delta-rule" v-if="regionalFusion.scores.some(finding => finding.image_score != null)">主诉修正 Δ = clip(融合头原始分 − 影像基线, ±限幅) × 按类主诉门控(0/1)：该类别有定位框时限幅 ±0.08，无框时 ±0.03；无对应主诉线索时 Δ=0，原始分差超出限幅的部分按上限截断，故多类 Δ 会恰好停在 ±0.08 或 ±0.03。</p>
+        <p v-if="coverage && !coverage.verified" class="notice">无法核实训练覆盖信息，已采用影像基线。</p>
+        <p v-if="coverage?.scoring_terms?.length" class="score-guide">参与评分的主诉词为 {{ coverage.scoring_terms.join('、') }}。</p>
+        <p v-if="reviewTerms" class="score-guide">仅供复核的线索有 {{ reviewTerms }}。</p>
+        <p v-if="regionalFusion.complaint_tokens && regionalFusion.text_used === false" class="score-guide">主诉已编码，本次展示分数保持影像基线。</p>
+        <p class="score-guide" v-if="regionalFusion.scores.some(finding => finding.image_score != null)"><i aria-hidden="true" /> 刻线为影像基线，蓝色条为试验性融合参考分。九类评分没有正常类别。</p>
+        <details v-if="regionalFusion.scores.some(finding => finding.image_score != null)" class="score-guide delta-rule">
+          <summary>查看主诉修正规则</summary>
+          <p v-if="coverage">当前版本按症状和类别核对训练记录。明确阳性、阴性各至少 {{ coverage.minimum_per_label }} 例的组合可参与试验性评分。否认、既往和待确认的线索保留供医生复核。</p>
+          <p>有对应 ROI 时最多修正 ±0.08，其余最多 ±0.03。缺少可用主诉时采用影像基线。</p>
+        </details>
         <p v-else class="score-guide">分数供医师复核。</p>
         <p v-if="highestConsistentScore" class="score-guide">
-          与 YOLO 定位一致的最高融合分为 <strong>{{ highestConsistentScore.label }} {{ highestConsistentScore.score.toFixed(3) }}</strong>。
-          <template v-if="highestFusionScore && highestFusionScore.class !== highestConsistentScore.class">
-            另有融合最高分 {{ highestFusionScore.label }} {{ highestFusionScore.score.toFixed(3) }} 无对应定位，请医师核对。
-          </template>
-          YOLO 正式定位：{{ localizedFindings.length ? localizedFindings.join('、') : '本次无框' }}。
+          与 YOLO 正式定位对应的最高融合参考分为 <strong>{{ highestConsistentScore.label }} {{ highestConsistentScore.score.toFixed(3) }}</strong>。
         </p>
+        <p v-else class="score-guide">本次没有可对应的 YOLO 正式定位。请结合原片、候选区域与主诉核对。</p>
         <ul class="fusion-scores">
-          <li v-for="finding in regionalFusion.scores" :key="finding.class" :class="'tier-' + scoreTier(finding.score)">
+          <li v-for="finding in regionalFusion.scores" :key="finding.class">
             <strong>{{ finding.label }}</strong><span class="final-score">{{ finding.score.toFixed(3) }}</span>
             <div class="score-track" aria-hidden="true">
               <i :style="{ width: `${finding.score * 100}%` }" />
               <i v-if="finding.image_score != null" class="score-baseline" :style="{ left: `${finding.image_score * 100}%` }" />
-              <i class="score-ref-05" title="0.5 正式阈值参考线" />
             </div>
             <div v-if="finding.image_score != null" class="score-breakdown">
               <small>影像基线 {{ finding.image_score.toFixed(3) }}</small>
@@ -286,16 +290,28 @@ function selectCard(id) {
             </div>
           </li>
         </ul>
+        <section v-if="experiment?.status === 'completed'" class="effusion-compare" aria-label="胸腔积液主诉修正实验">
+          <header><strong>胸腔积液 · 主诉修正实验</strong><span>独立对照</span></header>
+          <p>{{ experiment.cues.length ? '参与修正的主诉为' + experiment.cues.map(key => cueNames[key]).join('、') + '。' : '未提取到明确的胸痛或呼吸困难，本次沿用实验影像基线。' }}
+            {{ experiment.localized ? '有胸腔积液定位框' : '无胸腔积液定位框' }}，修正上限 ±{{ experiment.limit }}。</p>
+          <div class="comparison-values">
+            <div>冻结影像基线<b>{{ experiment.image_score.toFixed(5) }}</b></div>
+            <div>主诉修正<b>{{ experiment.delta > 0 ? '+' : '' }}{{ experiment.delta.toFixed(5) }}</b></div>
+            <div>实验分数<b>{{ experiment.score.toFixed(5) }}</b></div>
+          </div>
+          <p>该实验使用独立的影像模型，仅供比较主诉的影响。结果不参与上方九类评分、云端会诊和正式报告。</p>
+        </section>
+        <p v-else-if="experiment?.status === 'unavailable'" class="score-guide">胸腔积液实验对照暂不可用，九类评分已保留。</p>
         <div v-if="sourceMatrix.length" class="source-matrix" role="table" aria-label="九类三源对照矩阵">
-          <div class="matrix-head" role="row"><span role="columnheader">类别</span><span role="columnheader">影像</span><span role="columnheader">主诉</span><span role="columnheader">MG1{{ mg1Enabled ? '' : '（未启用）' }}</span><span role="columnheader">融合分</span></div>
-          <div v-for="row in sourceMatrix" :key="row.class" class="matrix-row" :class="'tier-' + row.tier" role="row">
+          <div class="matrix-head" role="row"><span role="columnheader">类别</span><span role="columnheader">影像</span><span role="columnheader">主诉</span><span role="columnheader">MedGemma{{ mg1Enabled ? '' : '（未启用）' }}</span><span role="columnheader">融合分</span></div>
+          <div v-for="row in sourceMatrix" :key="row.class" class="matrix-row" role="row">
             <span role="cell"><strong>{{ row.label }}</strong></span>
             <span role="cell"><span class="signal" :class="{on:row.imageOn}" :title="row.image">{{ row.imageOn ? '●' : '○' }}</span> {{ row.image }}</span>
-            <span role="cell"><span class="signal" :class="{on:row.textOn}" :title="row.textOn ? '主诉有按类线索' : '无对应主诉线索'">{{ row.textOn ? '●' : '○' }}</span> {{ row.textOn ? '有线索' : '无' }}</span>
-            <span role="cell"><span class="signal" :class="{on:row.mgOn}" :title="row.mgOn ? 'MG1 提及该类' : 'MG1 未提及'">{{ row.mgOn ? '●' : '○' }}</span></span>
+            <span role="cell"><span class="signal" :class="{on:row.textOn}">{{ row.textOn ? '●' : '○' }}</span> {{ row.text }}</span>
+            <span role="cell">{{ row.mgState }}</span>
             <span role="cell">{{ row.score.toFixed(3) }} <small v-if="row.image_score != null">({{ row.complaint_delta >= 0 ? '+' : '' }}{{ row.complaint_delta.toFixed(3) }})</small></span>
           </div>
-          <p class="score-guide">● 表示该来源有支持、○ 表示无；融合分按 ≥0.5 / 0.3–0.5 / <0.3 三色分区，供医师逐类核对。</p>
+          <p class="score-guide">“评分”表示用于该类参考分，“核对”表示保留相关主诉供医生查看。</p>
         </div>
         <details v-if="attentionData" open class="attention-alignment">
           <summary><strong>双向交叉注意力对齐</strong><span v-if="attentionSentence" class="attention-takeaway"> · {{ attentionSentence }}</span></summary>
@@ -316,7 +332,7 @@ function selectCard(id) {
                     :title="`${word.text || word.label} → 第 ${attentionData.regions[ri].index} 号${attentionData.regions[ri].label}：${(weight * 100).toFixed(1)}% · 悬停定位原片`">{{ (weight * 100).toFixed(0) }}%</span>
             </div>
           </div>
-          <p class="score-guide">灰色行表示主诉「否认」的表述（如「无咯血」），模型仍会为其分配对齐权重以理解否定语义，不代表影像支持该异常，请以影像与医师复核为准。</p>
+          <p v-if="!coverage" class="score-guide">灰色行表示主诉「否认」的表述（如「无咯血」），模型仍会为其分配对齐权重以理解否定语义，不代表影像支持该异常，请以影像与医师复核为准。</p>
           <ul class="attention-top">
             <li v-for="item in attentionData.region_top_words" :key="item.region">
               <strong>第 {{ item.region }} 号 {{ item.label }}</strong>：
@@ -324,7 +340,7 @@ function selectCard(id) {
             </li>
           </ul>
           <div v-if="fusionGain" class="fusion-gain-block">
-            <strong>第7框 · 双向交叉注意力增益对照</strong>
+            <strong>双向交叉注意力分差对照</strong>
             <p class="score-guide">{{ fusionGain.note }}</p>
             <div class="attention-matrix" role="table" aria-label="关闭双向交叉注意力前后九类融合分对照">
               <div class="attention-row attention-head" role="row">
@@ -332,8 +348,8 @@ function selectCard(id) {
                 <span role="columnheader">仅影像</span>
                 <span role="columnheader">无交叉注意力</span>
                 <span role="columnheader">完整融合</span>
-                <span role="columnheader">原始净增益</span>
-                <span role="columnheader">展示净增益</span>
+                <span role="columnheader">原始分差</span>
+                <span role="columnheader">修正后分差</span>
               </div>
               <div v-for="(cls, i) in fusionGain.classes" :key="cls" class="attention-row" role="row">
                 <span role="cell">{{ cls }}</span>
@@ -350,11 +366,11 @@ function selectCard(id) {
                 </span>
               </div>
             </div>
-            <p class="score-guide">最大原始净增益 {{ (fusionGain.max_raw_gain * 100).toFixed(1) }}%（{{ fusionGain.top_effects[0]?.class }}）：原始净增益非零直接证明该模块真实参与图文融合、不是伪融合；展示净增益经按类门控与 ±0.08/±0.03 限幅后受控，是临床安全约束而非能力缺失。</p>
+            <p class="score-guide">最大原始分差 {{ fusionGain.max_raw_gain.toFixed(4) }}（{{ fusionGain.top_effects[0]?.class }}）。请分别查看原始分差和门控后实际分差。</p>
           </div>
         </details>
         <details v-if="ablationData && ablationData.rows.length" class="ablation-details">
-          <summary><strong>词消融因果对照</strong><span class="score-guide">（点击展开；与上方注意力对齐不是同一量：注意力看词—区域对齐偏向，本表看删词后的连续原始分差）</span></summary>
+          <summary><strong>{{ ablationData.basis === 'final' ? '删除主诉词后的参考分变化' : '删除主诉词后的原始分变化' }}</strong></summary>
           <div class="ablation-block">
             <p class="score-guide">{{ ablationData.note }}</p>
             <div class="attention-matrix" role="table" aria-label="删除主诉词后九类融合分变化">
@@ -417,7 +433,7 @@ function selectCard(id) {
           <button type="button" @click="brightness = contrast = 100">复位</button>
         </div>
         <p v-else class="empty">本次没有可显示的影像</p>
-        <small v-if="imageInfo" :title="imageInfo.sha256">已读取 {{ imageInfo.format }} · {{ imageInfo.width }} × {{ imageInfo.height }} · 文件指纹 {{ imageInfo.sha256.slice(0, 12) }}</small>
+        <small v-if="imageInfo" :title="imageInfo.sha256">已读取 {{ imageInfo.format }} · {{ imageInfo.width }} × {{ imageInfo.height }}<template v-if="imageInfo.sha256"> · 文件指纹 {{ imageInfo.sha256.slice(0, 12) }}</template></small>
         <small v-if="activeLayer">{{ activeLayer.description }}</small>
       </div>
       <div ref="cards" class="cards">
@@ -434,7 +450,7 @@ function selectCard(id) {
     </figure>
     <section class="cloud-panel" aria-label="可选云端复核">
       <h3>AI 辅助会诊</h3>
-      <p class="cloud-description">点击生成摘要或启动会诊时，系统会发送结构化影像线索、模型分数和症状及病史线索。原片、姓名、原始主诉和完整读片草稿保留在本机。</p>
+      <p class="cloud-description">云端基于结构化证据复核。发送内容包括影像线索、模型分数及症状病史线索。原片、姓名、原始主诉和完整读片草稿保留在本机。</p>
       <p v-if="!cloudAvailable" class="notice">{{ cloudNotice }}</p>
       <div v-if="cloudAvailable || savedReviews.quick || savedReviews.deep" class="review-actions">
         <el-button v-for="mode in modes" :key="mode.id" :type="reviewMode === mode.id ? 'primary' : 'default'"
@@ -457,7 +473,8 @@ function selectCard(id) {
         </p>
         <article v-for="role in review.results" :key="role.role" class="role-card">
           <h4>{{ role.role }}</h4>
-          <template v-if="role.status === 'completed'">
+          <template v-if="['completed', 'partial'].includes(role.status)">
+            <p v-if="role.status === 'partial'" role="status">患者说明有缺项，可重新生成。</p>
             <div v-if="role.paragraphs?.length">
               <section v-for="(paragraph, index) in role.paragraphs" :key="index" class="review-paragraph">
                 <h5>{{ paragraph.title }}</h5><p>{{ paragraph.text }}</p>
@@ -487,6 +504,13 @@ function selectCard(id) {
 .report-status { color: #28566a; padding: .55rem .7rem; border-left: 3px solid #4d8aa5; background: #edf6fa; }
 .fusion-panel { margin:.95rem 0; padding:1rem; border:1px solid #c4dce9; border-radius:.85rem; background:linear-gradient(140deg,#eaf5fb,#f8fcfd 65%); }
 .fusion-panel summary { cursor:pointer; }
+.effusion-compare { margin-top:1rem; padding:1rem; background:white; border:1px solid #c9e0ef; border-radius:.7rem; }
+.effusion-compare header { display:flex; gap:.7rem; align-items:center; flex-wrap:wrap; color:#194867; }
+.effusion-compare header span { font-size:.82rem; color:#245d88; background:#e4f3ff; border-radius:1rem; padding:.15rem .6rem; }
+.effusion-compare p { font-size:.9rem; line-height:1.6; margin:.55rem 0 0; color:#496274; }
+.comparison-values { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr)); gap:.5rem; margin-top:.65rem; }
+.comparison-values div { padding:.6rem .85rem; background:#f2f7fc; border-radius:.45rem; font-size:.9rem; color:#375670; }
+.comparison-values b { display:block; font-size:1.25rem; font-variant-numeric:tabular-nums; color:#134a70; }
 .fusion-inputs { display:flex; flex-wrap:wrap; gap:.55rem; margin:.75rem 0 .65rem; }
 .fusion-inputs div { display:flex; align-items:center; gap:.55rem; padding:.2rem .58rem; border-radius:.46rem; background:#fff; border:1px solid #d3e7ee; }
 .fusion-inputs dt { color:#36576d; font-size:.8rem; }
@@ -501,17 +525,12 @@ function selectCard(id) {
 .score-track .score-baseline { position:absolute; width:2px; height:9px; top:-2px; transform:translateX(-50%); background:#173b57; }
 .score-track .score-ref-05 { position:absolute; left:50%; width:1px; height:9px; top:-2px; background:#c97a1a; opacity:.75; }
 .score-guide .hint { display:inline-block; width:1rem; height:1rem; line-height:1rem; text-align:center; border-radius:50%; background:#dbe9ef; color:#28566a; font-size:.75rem; cursor:help; }
-.fusion-scores li.tier-official { border-color:#7cc79a; background:#f4fbf6; }
-.fusion-scores li.tier-tentative { border-color:#e3c47a; background:#fffbf0; }
-.fusion-scores li.tier-low { opacity:.78; }
 .score-breakdown { grid-column:span 2; display:flex; flex-wrap:wrap; justify-content:space-between; gap:.15rem .6rem; color:#526976; font-variant-numeric:tabular-nums; }
 .score-breakdown b { color:#1f5878; }
 .source-matrix { margin:.9rem 0 0; border:1px solid #d7e8ee; border-radius:.5rem; overflow:hidden; font-size:.85rem; }
 .matrix-head, .matrix-row { display:grid; grid-template-columns:1.2fr 1.6fr 1.2fr .7fr 1.2fr; gap:.35rem; padding:.45rem .65rem; align-items:center; }
 .matrix-head { background:#edf5f8; color:#28566a; font-weight:600; }
 .matrix-row { border-top:1px solid #e1eaed; color:#173541; }
-.matrix-row.tier-official { background:#f4fbf6; }
-.matrix-row.tier-tentative { background:#fffbf0; }
 .matrix-row small { color:#5a6c74; }
 .signal { font-size:.9rem; color:#b6c4ca; }
 .signal.on { color:#2a9d64; }

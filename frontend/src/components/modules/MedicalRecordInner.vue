@@ -111,8 +111,8 @@
           <label>病历状态</label>
           <el-select v-model="editForm.medrecState" style="width:100%">
             <el-option label="正常生效" value="0" />
-            <el-option label="痊愈无效" value="1" />
-            <el-option label="慢性病优先级降低" value="2" />
+            <el-option label="已痊愈" value="1" />
+            <el-option label="慢性管理" value="2" />
           </el-select>
         </div>
       </div>

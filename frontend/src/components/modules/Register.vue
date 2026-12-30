@@ -1,5 +1,5 @@
 <script setup>
-import { reactive, ref } from 'vue';
+import { reactive, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { register } from '@/api/api';
 
@@ -10,6 +10,12 @@ const noticeVisible = ref(false);
 const error = ref('');
 const registeredName = ref('');
 const registeredRole = ref('');
+
+watch(
+  () => [form.role, form.userName, form.userContact, form.department, form.userPassword, form.confirmation, form.consentAccepted],
+  () => { if (error.value) error.value = ''; }
+);
+watch(() => form.role, (role) => { if (role !== 'doctor') form.department = ''; });
 
 async function submit() {
   if (submitting.value || registeredName.value) return;
@@ -26,7 +32,7 @@ async function submit() {
   submitting.value = true;
   try {
     const { data } = await register({
-      userName, userContact, department: form.department.trim(),
+      userName, userContact, department: form.role === 'doctor' ? form.department.trim() : '',
       userPassword: form.userPassword, consentAccepted: form.consentAccepted, role: form.role,
     });
     if (data.code !== 0) {

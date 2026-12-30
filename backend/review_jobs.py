@@ -1,5 +1,6 @@
 import json
 from contextlib import closing
+from hashlib import sha256
 from time import time
 from uuid import uuid4
 
@@ -13,12 +14,12 @@ from modules.diagnosis_engine.local_medgemma import EVIDENCE_ID as MEDGEMMA_EVID
 # Deep review has at most two sequential model request stages.
 LEASE_SECONDS = 120
 MAX_RUNNING = 2
-PATIENT_DRAFT_VERSION = 1
+PATIENT_DRAFT_VERSION = 2
 
 
 def structured_review_evidence(cards, local_medgemma):
     evidence = [
-        {key: item[key] for key in ("id", "kind", "title", "value", "detail", "evidence_ids") if key in item}
+        {key: item[key] for key in ("id", "kind", "title", "value", "detail", "evidence_ids", "status", "context") if key in item}
         for item in cards if item["id"] not in {"IA", MEDGEMMA_EVIDENCE_ID}
     ]
     if card := medgemma_evidence(local_medgemma):
@@ -37,7 +38,7 @@ def review_job_state(row):
     }
 
 
-def claim_review(report_id, mode, doctor_id):
+def claim_review(report_id, mode, doctor_id, model_id):
     with closing(get_db()) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
         report = conn.execute(
@@ -50,6 +51,8 @@ def claim_review(report_id, mode, doctor_id):
         if not allow_cloud(conn, report_id, doctor_id):
             raise HTTPException(403, "当前医师无权对这份报告发起会诊")
         evidence = structured_review_evidence(analysis["evidence"], analysis.get("local_medgemma"))
+        cache_key = sha256(json.dumps([PATIENT_DRAFT_VERSION, mode, model_id, evidence],
+                                      ensure_ascii=False, sort_keys=True).encode("utf8")).hexdigest()
         result = conn.execute(
             "SELECT result_json FROM diagnosis_reviews WHERE report_id = ? AND mode = ?", (report_id, mode)
         ).fetchone()
@@ -58,7 +61,7 @@ def claim_review(report_id, mode, doctor_id):
             has_current_image_evidence = saved.get("medgemma_included") or all(
                 card["id"] != MEDGEMMA_EVIDENCE_ID for card in evidence
             )
-            has_current_patient_draft = mode != "deep" or saved.get("patient_draft_version") == PATIENT_DRAFT_VERSION
+            has_current_patient_draft = saved.get("cache_key") == cache_key
             if has_current_image_evidence and has_current_patient_draft:
                 return {"status": "completed", "result": {**saved, "cached": True}}, None
         job = conn.execute(
@@ -66,6 +69,8 @@ def claim_review(report_id, mode, doctor_id):
         ).fetchone()
         if job and review_job_state(job)["status"] == "running":
             return review_job_state(job), None
+        previous = json.loads(job["result_json"]) if job and job["status"] == "partial" and job["result_json"] else {}
+        reusable = previous.get("results") if previous.get("cache_key") == cache_key else None
 
         now = int(time())
         running = conn.execute(
@@ -82,7 +87,7 @@ def claim_review(report_id, mode, doctor_id):
                 status = 'running', stage = excluded.stage, expires_at = excluded.expires_at, result_json = NULL
         """, (report_id, mode, attempt, stage, now + LEASE_SECONDS))
 
-    return {"status": "running", "stage": stage}, (report_id, mode, attempt, doctor_id, evidence)
+    return {"status": "running", "stage": stage}, (report_id, mode, attempt, doctor_id, evidence, cache_key, reusable)
 
 
 def update_job_stage(report_id, mode, attempt, stage):

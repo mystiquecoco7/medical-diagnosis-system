@@ -516,9 +516,19 @@ export default {
         'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'Word文档',
         'application/msword': 'Word文档',
         'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'PowerPoint演示文稿',
-        'application/vnd.ms-powerpoint': 'PowerPoint演示文稿'
+        'application/vnd.ms-powerpoint': 'PowerPoint演示文稿',
+        'image/jpeg': 'JPEG图片',
+        'image/jpg': 'JPEG图片',
+        'image/png': 'PNG图片',
+        'image/gif': 'GIF图片',
+        'image/webp': 'WebP图片',
+        'image/bmp': 'BMP图片',
+        'image/svg+xml': 'SVG图片',
+        'image/tiff': 'TIFF图片'
       }
-      return typeMap[mimeType] || '未知格式'
+      if (typeMap[mimeType]) return typeMap[mimeType]
+      if ((mimeType || '').startsWith('image/')) return '图片'
+      return '未知格式'
     }
   }
 }

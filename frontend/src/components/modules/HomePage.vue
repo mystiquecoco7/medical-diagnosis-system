@@ -5,7 +5,7 @@
 <script>
 import { Star } from "@element-plus/icons-vue";
 import 'element-plus/dist/index.css';
-import { getCookie, getUserInfo, getImportantList } from "@/api/api";
+import { getCookie, getUserInfo, getImportantList, getCurrentTime } from "@/api/api";
 import { errHandle, msgHandle, convertTimeChinese, openNewTab } from "@/utils/tools";
 import "@/assets/css/rainbow_text.css";
 export default
@@ -27,6 +27,7 @@ export default
         hp_userId:-1,
         hp_userName:"",
         hp_userRole:getCookie('role') || '',
+        hp_currentTime:0,
         GreetContext:greetContext,
         hp_importantItemArray:[],
         hp_dialogFormVisible:false,
@@ -61,10 +62,21 @@ export default
       }).catch(() => {
           this.hp_userName = '';
       });
+      getCurrentTime().then((res) => {
+          this.hp_currentTime = (res.data && res.data.currentTime) || Math.floor(Date.now() / 1000);
+      }).catch(() => {
+          this.hp_currentTime = Math.floor(Date.now() / 1000);
+      }).finally(() => {
+          this.hp_loadImportantList();
+      });
+    },
+    hp_loadImportantList()
+    {
       getImportantList().then((res) => {
+          this.hp_importantItemArray = [];
           if (res.data.code == 0) {
             var hp_arrTemp01 = [];
-            const il_itemsArr = res.data.importantList;
+            const il_itemsArr = res.data.importantList || [];
             il_itemsArr.forEach((item) => {
               var final_item = {};
               final_item.listItemId = item.listItemId;
@@ -82,7 +94,10 @@ export default
                 final_item.listItemEndTime = "-";
               }
               else if (item.listItemTimeMode == 2){
-                final_item.listItemTimeMode = "无时间要求"; 
+                final_item.listItemTimeMode = "无时间要求";
+                final_item.listItemStartTime = "-";
+                final_item.listItemEndTime = "-";
+                final_item.listItemTimeStatus = "无时间要求";
               }
               final_item.listItemTimeMode_number = item.listItemTimeMode;
               final_item.listItemPriority = item.listItemPriority == 0 ? "一般事项" : "紧急事项";
@@ -113,19 +128,19 @@ export default
               }
               if (item.listItemTimeMode == 0)
               {
-                if (item.listItemStartTime > this.il_currentTime){
+                if (item.listItemStartTime > this.hp_currentTime){
                   final_item.listItemTimeStatus = "未到时间";
                 }
-                else if (item.listItemStartTime <= this.il_currentTime && item.listItemEndTime > this.il_currentTime){
+                else if (item.listItemStartTime <= this.hp_currentTime && item.listItemEndTime > this.hp_currentTime){
                   final_item.listItemTimeStatus = "已到时间";
                 }
-                else if (item.listItemEndTime <= this.il_currentTime){
+                else if (item.listItemEndTime <= this.hp_currentTime){
                   final_item.listItemTimeStatus = "已超时"; 
                 }
               }
               else if (item.listItemTimeMode == 1)
               {
-                const currentWeek = this.getDayOfWeek(this.il_currentTime);
+                const currentWeek = this.getDayOfWeek(this.hp_currentTime);
                 if (item.listItemTimeWeek == currentWeek){
                   final_item.listItemTimeStatus = "已到时间";
                 }
@@ -137,12 +152,13 @@ export default
               hp_arrTemp01.push(final_item);
             });
             hp_arrTemp01.forEach((item) => {
-              console.log(item);
               if ((item.listItemTimeStatus == "已到时间" && item.listItemIsFinished_number == 0) || item.listItemPriority_number == 1){
                 this.hp_importantItemArray.push(item);
               }
             });
-          } 
+          }
+        }).catch(() => {
+          this.hp_importantItemArray = [];
         })
     },
     openNewTab(route) {
@@ -194,7 +210,7 @@ export default
                     尊敬的&nbsp;<span id="HomePage-Span01">{{ hp_userName }}</span>&nbsp;用户，{{ GreetContext }}！
                 </div>
                 <div id="HomePage-Div07">
-                    <div id="HomePage-Div08" :style="HomePage_Div08_Style">
+                    <div id="HomePage-Div08">
                         <div id="HomePage-Div09" @click="hp_dialogFormVisible=true;">
                           查看
                           <span style="color: brown; font-weight: bold;">{{ this.hp_importantItemArray.length }}</span>
@@ -258,7 +274,7 @@ export default
                 </div>
               </div>
             </div>
-            <div class="HomePage-MenuRowDiv">
+            <div class="HomePage-MenuRowDiv" v-if="['doctor','admin'].includes(hp_userRole)">
               <div style="flex-grow: 1;">
                 <div class="HomePage-ButtonDiv-Shell">
                   <div class="HomePage-ButtonDiv" @click="() => this.$router.push('/main/KnowledgeOverview')"><el-icon><Star /></el-icon>知识库</div>
@@ -299,7 +315,7 @@ export default
 }
 #MOBdiv
 {
-  display: none;
+  display: block;
 }
 #HomePage-MainDiv
 {

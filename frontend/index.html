@@ -12,6 +12,12 @@
   </head>
   <body>
     <div id="app"></div>
+    <div id="boot-loading" style="position:fixed;inset:0;z-index:99999;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;background-color:rgb(231,231,231);font-family:'Microsoft YaHei',sans-serif;color:#2c3e50;">
+      <div style="width:52px;height:52px;border:5px solid #d0dbe7;border-top-color:#2b6cb0;border-radius:50%;animation:boot-spin 0.9s linear infinite;"></div>
+      <div style="font-size:18px;font-weight:600;">智能多模态辅助诊疗系统正在加载</div>
+      <div id="boot-loading-tip" style="font-size:14px;color:#5a6b7d;">首次启动需加载 AI 模型（ResNet18 + YOLO + 融合权重），约 1–2 分钟，请稍候…</div>
+      <button id="boot-loading-skip" type="button" style="padding:6px 12px;color:#174b78;background:#fff;border:1px solid #9cb2c5;border-radius:5px;cursor:pointer;">先进入登录页</button>
+    </div>
     <script type="module" src="/src/main.js"></script>
   </body>
   <style>
@@ -29,6 +35,10 @@
     body
     {
       background-color: rgb(231, 231, 231);
+    }
+    @keyframes boot-spin
+    {
+      to { transform: rotate(360deg); }
     }
   </style>
 </html>

@@ -1,6 +1,7 @@
 import { createApp } from 'vue'
 import App from './App.vue'
 import router from './router/index.js';
+import { monitorBackendStartup } from './bootLoading.js';
 
 import ElementPlus from 'element-plus'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
@@ -17,3 +18,5 @@ app.use(ElementPlus, {
 })
 
 app.mount('#app');
+
+monitorBackendStartup();

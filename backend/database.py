@@ -5,9 +5,9 @@ import hmac
 import os
 import secrets
 from datetime import datetime
-from pathlib import Path
+from utils.project_paths import local_file
 
-DB_PATH = os.getenv("MMADS_DB_PATH") or Path(__file__).with_name("medical_system.db")
+DB_PATH = os.getenv("MMADS_DB_PATH") or local_file("backend/medical_system.db")
 PASSWORD_ROUNDS = 600_000
 LEGACY_ADMIN_HASH = hashlib.md5(b"123456").hexdigest()
 
@@ -294,6 +294,12 @@ def init_db():
     cursor.execute("CREATE INDEX IF NOT EXISTS screening_request_doctor ON screening_requests(doctor_id, state, updated_at)")
     cursor.execute("CREATE INDEX IF NOT EXISTS screening_request_patient ON screening_requests(patient_id, updated_at)")
     cursor.execute("""
+        CREATE TABLE IF NOT EXISTS diagnosis_source_images (
+            report_id TEXT PRIMARY KEY REFERENCES diagnosis_reports(report_id) ON DELETE CASCADE,
+            payload BLOB NOT NULL
+        )
+    """)
+    cursor.execute("""
         CREATE TABLE IF NOT EXISTS patient_links (
             link_id TEXT PRIMARY KEY, doctor_id TEXT NOT NULL, patient_id TEXT NOT NULL,
             state TEXT NOT NULL DEFAULT 'pending', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
@@ -329,6 +335,19 @@ def init_db():
             report_version INTEGER NOT NULL, conclusion TEXT NOT NULL
         )
     """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS diagnosis_care_rounds (
+            report_id TEXT NOT NULL REFERENCES diagnosis_reports(report_id) ON DELETE CASCADE,
+            revision INTEGER NOT NULL, report_version INTEGER NOT NULL,
+            created_at INTEGER NOT NULL, details TEXT NOT NULL,
+            PRIMARY KEY (report_id, revision)
+        )
+    """)
+    draft_columns = {row[1] for row in cursor.execute("PRAGMA table_info(diagnosis_care_drafts)")}
+    if "diagnostic_status" not in draft_columns:
+        cursor.execute("ALTER TABLE diagnosis_care_drafts ADD COLUMN diagnostic_status TEXT")
+    if "standard_condition" not in draft_columns:
+        cursor.execute("ALTER TABLE diagnosis_care_drafts ADD COLUMN standard_condition TEXT NOT NULL DEFAULT ''")
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS clinical_audit (
             event_id INTEGER PRIMARY KEY AUTOINCREMENT, actor_id TEXT NOT NULL,

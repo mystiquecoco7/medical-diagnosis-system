@@ -57,6 +57,12 @@ def current_doctor(user=Depends(current_user)):
     return user
 
 
+def current_knowledge_user(user=Depends(current_user)):
+    if user["role"] not in {"doctor", "admin"}:
+        raise HTTPException(403, "仅医师和管理员可使用知识中心")
+    return user
+
+
 def current_patient(user=Depends(current_user)):
     if user["role"] != "patient":
         raise HTTPException(403, "仅患者可以操作")

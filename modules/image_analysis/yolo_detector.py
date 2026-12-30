@@ -9,6 +9,8 @@ os.environ.setdefault("YOLO_AUTOINSTALL", "false")
 from ultralytics import YOLO
 
 from utils.logger import medical_log
+from utils.image_reader import read_chest_bgr
+from utils.project_paths import local_file
 
 FINDING_LABELS = {
     "Atelectasis": "肺不张", "Calcification": "钙化", "Consolidation": "肺实变",
@@ -20,12 +22,9 @@ FINDING_LABELS = {
 class PneumoniaDetector:
     def __init__(self, model_path=None):
         if model_path is None:
-            # 自动找到项目根目录下的 models/best.pt
-            current_dir = os.path.dirname(os.path.abspath(__file__))
-            project_root = os.path.dirname(os.path.dirname(current_dir))
-            model_path = os.path.join(project_root, "models", "chestx10_v1.pt")
+            model_path = str(local_file("models/chestx10_v1.pt"))
             if not os.path.isfile(model_path):
-                model_path = os.path.join(project_root, "models", "best.pt")
+                model_path = str(local_file("models/best.pt"))
 
         self.model_path = model_path
         self.model = None
@@ -45,7 +44,7 @@ class PneumoniaDetector:
             return {"status": "unavailable", "boxes": [], "count": 0, "annotated_image": ""}
         
         # 1. 鲁棒性检查：读取图片
-        img = cv2.imread(image_path, cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
+        img = read_chest_bgr(image_path)
         if img is None:
             medical_log(f"❌ YOLO检测失败：无法读取路径下的图片 {image_path}", "error")
             return {"status": "failed", "boxes": [], "count": 0, "annotated_image": ""}
@@ -118,7 +117,7 @@ class PneumoniaDetector:
             return ""
         
         # 读取图片尺寸
-        img = cv2.imread(image_path, cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
+        img = read_chest_bgr(image_path)
         if img is None:
             return ""
         

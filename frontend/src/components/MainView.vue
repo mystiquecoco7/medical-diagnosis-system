@@ -110,6 +110,10 @@ function onMediaChange(event) {
   closeDrawer(false);
 }
 
+function onKeydown(event) {
+  if (event.key === 'Escape' && drawerOpen.value) closeDrawer();
+}
+
 async function signOut() {
   if (signingOut.value) return;
   signingOut.value = true;
@@ -127,9 +131,13 @@ watch(() => route.name, (name, previous) => {
 });
 onMounted(() => {
   mobileQuery.addEventListener('change', onMediaChange);
+  window.addEventListener('keydown', onKeydown);
   refreshIdentity();
 });
-onUnmounted(() => mobileQuery.removeEventListener('change', onMediaChange));
+onUnmounted(() => {
+  mobileQuery.removeEventListener('change', onMediaChange);
+  window.removeEventListener('keydown', onKeydown);
+});
 </script>
 
 <template>

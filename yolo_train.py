@@ -1,80 +1,55 @@
-from ultralytics import YOLO
-import os
+"""Fine-tune the chest X-ray detector on a local YOLO-format dataset."""
+import argparse
+from datetime import datetime
+from pathlib import Path
+
+from utils.project_paths import RUNTIME_ROOT, local_file
+
 
 def main():
-    # ====== 第1步：超参数调优 ======
-    print("🔍 开始超参数调优...")
-    model = YOLO('yolov8s.pt')
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--data", type=Path, required=True, help="Dataset YAML. See config/chestx_det10.example.yaml.")
+    parser.add_argument("--weights", type=Path, default=local_file("models/chestx10_v1.pt"))
+    parser.add_argument("--device", default=None, help="Examples: cpu, 0, 0,1. Ultralytics selects the default.")
+    parser.add_argument("--epochs", type=int, default=120)
+    parser.add_argument("--batch", type=int, default=32)
+    parser.add_argument("--tune-iterations", type=int, default=0, help="Run optional hyperparameter search before training.")
+    args = parser.parse_args()
+    if not args.data.is_file():
+        parser.error(f"未找到数据集配置 {args.data}。请参考 config/chestx_det10.example.yaml。")
+    if not args.weights.is_file() or args.weights.suffix.lower() != ".pt":
+        parser.error(f"请提供本地 .pt 权重文件，当前路径为 {args.weights}。")
+    if args.epochs < 1 or args.batch < 1 or args.tune_iterations < 0:
+        parser.error("epochs 和 batch 必须为正整数，tune-iterations 必须为非负整数。")
 
-    # 定义搜索空间（范围）
-    space = {
-        'lr0': (1e-4, 1e-2),
-        'lrf': (0.01, 0.1),
-        'momentum': (0.8, 0.98),
-        'weight_decay': (0.0, 0.001),
-        'warmup_epochs': (1.0, 5.0),
-        'warmup_momentum': (0.5, 0.95),
-        'warmup_bias_lr': (0.01, 0.1),
-        'box': (5.0, 10.0),
-        'cls': (0.5, 3.0),
-        'mosaic': (0.0, 1.0),
-        'mixup': (0.0, 0.3),
-        'fliplr': (0.0, 0.5),
+    from ultralytics import YOLO
+    from ultralytics.utils import YAML
+
+    run_root = RUNTIME_ROOT / ".local-run" / "yolo-training" / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    run_root.mkdir(parents=True, exist_ok=False)
+    settings = {
+        "data": str(args.data.resolve()),
+        "epochs": args.epochs,
+        "batch": args.batch,
+        "imgsz": 640,
+        "device": args.device,
+        "workers": 0,
+        "patience": 25,
+        "project": str(run_root),
     }
+    weights = str(args.weights.resolve())
+    tuned = {}
+    if args.tune_iterations:
+        YOLO(weights).tune(**settings, name="tune", iterations=args.tune_iterations)
+        best = run_root / "tune" / "best_hyperparameters.yaml"
+        if not best.is_file():
+            raise RuntimeError(f"调优没有生成最佳超参数，请检查 {run_root / 'tune'}。")
+        tuned = {key: value for key, value in YAML.load(best).items() if key not in settings and key != "name"}
 
-    # 执行调优（试验次数根据资源调整，例如20次）
-    tune_results = model.tune(
-        data='chestx_det10.yaml',
-        epochs=120,                 # 每次试验的轮数
-        iterations=20,              # 尝试20组超参数
-        batch=32,
-        imgsz=640,
-        device=0,
-        workers=0,
-        cache=False,
-        amp=True,
-        rect=True,
-        project='models',
-        name='tune_pneumonia',      # 调优结果存放目录
-        exist_ok=True,
-        space=space,
-        patience=25,                # 早停耐心
-    )
+    detector = YOLO(weights)
+    detector.train(**settings, **tuned, name="train")
+    print(f"训练权重位于 {detector.trainer.best}")
 
-    # ====== 第2步：提取最佳超参数 ======
-    # tune_results 是一个字典，包含最佳参数和对应指标
-    best_params = tune_results['best_args']   # 最佳超参数字典
-    best_metric = tune_results['best_metric'] # 最佳指标（如mAP50）
 
-    print(f"✅ 调优完成！最佳 mAP: {best_metric:.4f}")
-    print(f"📋 最佳超参数: {best_params}")
-
-    # ====== 第3步：使用最佳超参数进行最终训练 ======
-    print("🚀 开始最终训练（使用最佳超参数）...")
-    final_model = YOLO('yolov8s.pt')   # 重新加载模型，避免调优时的状态影响
-    final_model.train(
-        data='chestx_det10.yaml',
-        epochs=120,                     # 可以保持或增加最终训练的轮数
-        imgsz=640,
-        batch=32,
-        patience=25,                    # 早停
-        device=0,
-        project='models',
-        name='pneumonia_detector_best', # 最终模型保存名称
-        exist_ok=True,
-        workers=0,
-        cache=False,
-        amp=True,
-        rect=True,
-        # 传入最佳超参数（注意：有些参数如warmup_*需要与train兼容）
-        **{k: v for k, v in best_params.items() if k in [
-            'lr0', 'lrf', 'momentum', 'weight_decay',
-            'warmup_epochs', 'warmup_momentum', 'warmup_bias_lr',
-            'box', 'cls', 'mosaic', 'mixup', 'fliplr'
-        ]}  # 只传递train()支持的参数，防止报错
-    )
-
-    print("🎉 全部完成！最终模型已保存至 models/best")
-
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

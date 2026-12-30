@@ -149,6 +149,8 @@ def align_evidence(evidence, boxes, candidates, image_status, yolo_status, model
         official_thr = PNEUMOTHORAX_OFFICIAL_THRESHOLD if name == "Pneumothorax" else OFFICIAL_THRESHOLD
         official = [box for box in regular if box["confidence"] >= official_thr]
         tentative = [box for box in regular if box["confidence"] < official_thr]
+        if tentative and not official:
+            relation = "仅有待复核定位候选，请核对原片及主诉"
         pneumothorax_review = (
             name == "Pneumothorax" and official
             and not any(c["category"] in PNEUMOTHORAX_REVIEW_CUES and c.get("status") == "mentioned"
@@ -158,6 +160,10 @@ def align_evidence(evidence, boxes, candidates, image_status, yolo_status, model
             "class_name": name, "label": label,
             "regular_count": len(regular), "candidate_count": len(candidate),
             "official_count": len(official), "tentative_count": len(tentative),
+            "localization_status": (
+                "formal" if official else "tentative" if tentative else "low_confidence" if candidate else
+                "not_detected" if yolo_status == "completed" else "unavailable"
+            ),
             "pneumothorax_review": pneumothorax_review,
             "max_confidence": round(max(box["confidence"] for box in regular), 4) if regular else None,
             "candidate_max_confidence": round(max(box["confidence"] for box in candidate), 4) if candidate else None,

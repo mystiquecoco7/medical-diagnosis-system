@@ -413,7 +413,9 @@ export default {
                 <el-popconfirm title="确认批准解除？" @confirm="decideRevocation(row,true)">
                   <template #reference><el-button type="success" size="small" :disabled="!!revocationBusy">批准</el-button></template>
                 </el-popconfirm>
-                <el-button type="danger" size="small" :disabled="!!revocationBusy" @click="decideRevocation(row,false)">驳回</el-button>
+                <el-popconfirm title="确认驳回解除申请？" @confirm="decideRevocation(row,false)">
+                  <template #reference><el-button type="danger" size="small" :disabled="!!revocationBusy">驳回</el-button></template>
+                </el-popconfirm>
               </template>
             </el-table-column>
           </el-table>
@@ -513,7 +515,7 @@ export default {
             <div v-for="req in pendingProfileChanges" :key="req.requestId" class="AdminPanel-ProfileItem">
               <div class="AdminPanel-ProfileHeader">
                 <span><b>请求ID:</b> {{ req.requestId }}</span>
-                <span><b>用户:</b> {{ req.userName }} ({{ req.userId }})</span>
+                <span><b>用户:</b> {{ req.userName }}<template v-if="req.userActive !== false"> ({{ req.userId }})</template></span>
                 <span><b>提交时间:</b> {{ formatTime(req.createdAt) }}</span>
               </div>
               <div class="AdminPanel-ProfileData">
@@ -549,7 +551,12 @@ export default {
               </div>
               <div class="AdminPanel-ProfileActions">
                 <template v-if="req.userActive === false">
-                  <el-tag type="info">该用户已注销，无需审核</el-tag>
+                  <el-tag type="info">该用户已注销，无法应用修改</el-tag>
+                  <el-popconfirm title="该用户已注销，确定清理这条待审核请求？" confirm-button-text="清理" cancel-button-text="取消" @confirm="rejectProfileChange(req.requestId)">
+                    <template #reference>
+                      <el-button type="danger" plain>清理请求</el-button>
+                    </template>
+                  </el-popconfirm>
                 </template>
                 <template v-else>
                   <el-button type="success" @click="approveProfileChange(req.requestId)">审核通过</el-button>

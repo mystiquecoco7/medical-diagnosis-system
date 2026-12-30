@@ -10,10 +10,17 @@ import ScreeningPipeline from './ScreeningPipeline.vue';
 import PatientReportExplanation from './PatientReportExplanation.vue';
 
 const careUpdateFields = [
+    { key: 'check_plan', model: 'checkPlan', label: '检查计划' },
     { key: 'patient_summary', model: 'patientSummary', label: '本次检查说明' },
     { key: 'patient_directions', model: 'diagnosticDirections', label: '诊断方向与待确认事项' },
     { key: 'patient_next_steps', model: 'doctorAdvice', label: '接下来怎么办' },
 ];
+const diagnosticStatuses = {
+    pending: '诊断待明确', awaiting_checks: '待补充检查',
+    confirmed: '诊断已明确', no_abnormality: '未见明确异常',
+};
+const newEntryId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)),
+    byte => byte.toString(16).padStart(2, '0')).join('');
 
 export default
 {
@@ -113,6 +120,18 @@ export default
         diagnosticDirections: '',
         careDraft: null,
         careFollowup: '',
+        diagnosticStatus: 'pending',
+        diagnosticStatuses,
+        standardCondition: '',
+        selectedDirections: [],
+        followupChecks: [],
+        requestOriginalImage: '',
+        imageUseNote: '',
+        originalSubmission: null,
+        originalSubmissionLoading: false,
+        checkPlan: '',
+        diagnosticRounds: [],
+        roundSaving: false,
         careUpdate: null,
         careUpdateRequest: null,
         guidelineSourceIds: [],
@@ -157,6 +176,9 @@ export default
       }
     },
     computed: {
+      isTemporaryPublication() {
+        return !!this.publication && !this.publication.patient_id;
+      },
       carePhase() {
         if (this.careDraft) return this.linkConfirmed ? 3 : 2;
         if (this.publication && this.doctorConclusion.trim() === this.publication.conclusion
@@ -166,11 +188,40 @@ export default
         return 1;
       },
       reportReviewDraft() {
-        const isPlan = role => ['诊疗建议拟定', '汇总角色'].includes(role.role) && role.status === 'completed';
+        const isPlan = role => ['诊疗建议拟定', '汇总角色'].includes(role.role) && ['completed', 'partial'].includes(role.status);
         return (this.reviewMode === 'deep' ? this.reviewResult?.results?.find(isPlan) : null) ||
           this.savedReviews.deep?.results?.find(isPlan);
       },
+      diagnosticIntent() {
+        if (['confirmed', 'no_abnormality'].includes(this.diagnosticStatus)) return 'report';
+        return this.careFollowup.trim() || this.followupChecks.some(check => check.status === 'completed' && check.result.trim()) ? 'reassess' : 'plan';
+      },
+      directionOptions() {
+        if (this.diagnosticIntent === 'report') return [];
+        return (this.reportReviewDraft?.differential || []).filter(option =>
+          !this.selectedDirections.some(item => item.title.trim() === option.title.trim()));
+      },
+      careStepHint() {
+        if (this.diagnosticStatus === 'no_abnormality') return '说明本次检查范围和仍需关注的症状，由医生决定是否随访。';
+        if (this.diagnosticStatus === 'confirmed') return '根据本次结论、历次检查和医师意见更新患者说明与后续安排。';
+        if (this.diagnosticIntent === 'reassess') return '对照新增结果与前次判断，逐项复评。只有医生可以修改诊断状态。';
+        return '从会诊方向中选出需要核对的项目。拿到检查结果后，在这里录入并复评。';
+      },
+      incompleteProgress() {
+        if (this.selectedDirections.some(d => !d.title.trim() && (d.note?.trim() || d.decision !== 'undecided'))) return '请补充诊断方向名称';
+        if (this.followupChecks.some(c => !c.title.trim() && (c.result.trim() || c.purpose?.trim() ||
+          c.planned_at || c.observed_at || c.source?.trim() || c.status !== 'planned'))) return '请填写对应的检查项目名称';
+        return '';
+      },
+      diagnosticActionLabel() {
+        if (this.diagnosticStatus === 'no_abnormality') return '生成检查说明与随访建议';
+        return {plan: '生成检查计划', reassess: '综合复评', report: '生成确诊后建议'}[this.diagnosticIntent];
+      },
+      progressBusy() {
+        return this.roundSaving || !!this.careUpdateRequest || this.linkSaving || this.careLoading;
+      },
       canImportPatientDraft() {
+        if (this.diagnosticIntent !== 'plan' || this.publication) return false;
         const draft = this.reportReviewDraft;
         return !!draft && ((!this.patientSummary.trim() && !!draft.patient_summary) ||
           (!this.diagnosticDirections.trim() && !!draft.patient_directions) ||
@@ -361,6 +412,18 @@ export default
 
     choosePickerPatient(patient) {
         if (this.pickerPurpose === 'publish') {
+            const current = this.md_reportData;
+            const age = value => String(value || '').trim().replace(/\s*(?:周)?岁$/, '');
+            const usable = value => value && !['未提供', '待填写', '未知'].includes(value);
+            const mismatches = [
+                ['姓名', current.patient_name, patient.full_name || patient.patient_name],
+                ['性别', current.patient_sex, patient.sex],
+                ['年龄', age(current.patient_age), age(patient.age)],
+            ].filter(([, first, second]) => usable(first) && usable(second) && first !== second);
+            if (mismatches.length) {
+                this.pickerError = '检查资料与患者档案不一致 · ' + mismatches.map(([label]) => label).join('、');
+                return;
+            }
             this.linkPatientId = patient.patient_id;
             this.linkPatientName = patient.full_name || patient.patient_name;
             this.linkConfirmed = false;
@@ -405,6 +468,8 @@ export default
     resetIntake() {
         this.requestId = '';
         this.requestProcessed = false;
+        this.requestOriginalImage = '';
+        this.imageUseNote = '';
         this.intakeReportId = '';
         this.selectedPatientId = '';
         this.md_patient_name = '';
@@ -427,6 +492,7 @@ export default
             this.selectPatient(entry.patient);
             this.text_table = entry.complaint ? [{text: entry.complaint}] : [];
             this.md_img_base64String = entry.imageBase64 || '';
+            this.requestOriginalImage = this.md_img_base64String;
             this.chestConfirmed = false;
             if (this.md_img_base64String) {
                 this.imageName = '患者提交的影像';
@@ -469,6 +535,7 @@ export default
             requestId: this.requestId,
             confirmedChestXray: this.chestConfirmed,
             localMedGemma: Boolean(this.md_img_base64String && this.localMedGemma),
+            imageUseNote: this.imageUseNote.trim(),
         };
         
         this.screeningExecution = {
@@ -521,6 +588,7 @@ export default
             // 保存完整报告数据
             if (data.report_data) {
                 this.md_reportData = data.report_data;
+                this.originalSubmission = null;
                 this.evidenceReport = data.report_data;
                 this.linkPatientId = data.assigned_patient_id || '';
                 this.linkPatientName = data.assigned_patient_id ? data.report_data.patient_name : '';
@@ -531,8 +599,9 @@ export default
                 this.diagnosticDirections = '';
                 this.careDraft = null;
                 this.resetCareUpdate();
-                this.guidelineSourceIds = [];
                 this.publication = null;
+                this.restoreDiagnosticProgress([]);
+                this.guidelineSourceIds = [];
                 this.linkedRecord = null;
                 this.canAssociate = true;
                 this.requestProcessed = true;
@@ -662,6 +731,7 @@ export default
             this.stopReviewStream();
             this.evidenceReport = snapshot.report_data;
             this.md_reportData = snapshot.report_data;
+            this.originalSubmission = null;
             this.publication = snapshot.publication || null;
             this.linkPatientId = snapshot.publication?.patient_id || snapshot.assigned_patient_id || '';
             this.linkPatientName = this.linkPatientId ? snapshot.report_data.patient_name : '';
@@ -674,6 +744,7 @@ export default
                 ? '' : snapshot.publication?.advice || '';
             this.patientSummary = snapshot.publication?.patient_explanation?.summary || '';
             this.diagnosticDirections = snapshot.publication?.patient_explanation?.directions || '';
+            this.restoreDiagnosticProgress(snapshot.diagnostic_rounds || []);
             this.linkedRecord = snapshot.linked_record;
             this.canAssociate = snapshot.can_associate;
             this.submittedImage = snapshot.report_data.image_preview || '';
@@ -729,7 +800,10 @@ export default
         if (!conclusion || !reportId || this.careLoading || this.linkSaving) return;
         this.careLoading = true;
         try {
-            const {data} = await confirmDiagnosisGuidance(reportId, conclusion, this.publication?.version || 0);
+            const {data} = await confirmDiagnosisGuidance(reportId, conclusion, this.publication?.version || 0, {
+                expectedRevision: this.diagnosticRounds[0]?.revision || 0,
+                diagnosticStatus: this.diagnosticStatus, standardCondition: this.standardCondition,
+            });
             if (data.code !== 0) throw new Error(data.msg);
             if (reportId !== this.md_reportData.report_id || conclusion !== this.doctorConclusion.trim()) return;
             this.invalidateCareDraft();
@@ -766,37 +840,153 @@ export default
         if (!this.doctorAdvice.trim()) this.doctorAdvice = draft.patient_next_steps || '';
         this.linkConfirmed = false;
     },
+    restoreDiagnosticProgress(rounds) {
+        this.diagnosticRounds = rounds;
+        const latest = rounds[0];
+        const publicationStatus = this.publication?.patient_explanation?.status;
+        this.diagnosticStatus = this.careDraft?.status || latest?.status || publicationStatus || 'pending';
+        this.standardCondition = this.careDraft?.standard_condition || latest?.standard_condition || '';
+        this.checkPlan = latest?.check_plan || '';
+        this.selectedDirections = latest?.directions.map(item => ({...item})) || [];
+        this.followupChecks = latest?.checks?.map(item => ({...item})) || [];
+        if (latest && latest.report_version === (this.publication?.version || 0)) {
+            this.careFollowup = latest.followup;
+            this.careUpdate = latest.draft ? {...latest.draft} : null;
+            if (!this.careDraft) this.doctorConclusion = latest.conclusion;
+            this.patientSummary = latest.patient_text.summary || '';
+            this.diagnosticDirections = latest.patient_text.directions || '';
+            this.doctorAdvice = latest.patient_text.advice || '';
+        }
+    },
+    changeDiagnosticStatus() {
+        if (this.diagnosticStatus === 'no_abnormality') this.standardCondition = '';
+        this.invalidateCareDraft();
+        this.changeDiagnosticProgress();
+    },
+    changeDiagnosticProgress() {
+        this.careUpdate = null;
+        this.linkConfirmed = false;
+    },
+    addDiagnosticDirection(suggestion) {
+        if (this.selectedDirections.length >= 12) return;
+        const {title = '', basis = '', verification = ''} = suggestion || {};
+        if (title && this.selectedDirections.some(item => item.title.trim() === title)) return;
+        this.selectedDirections.push({id: newEntryId(), title, basis, verification,
+            evidence_ids: suggestion?.evidence_ids || [], decision: 'undecided', note: ''});
+        this.changeDiagnosticProgress();
+    },
+    addFollowupCheck() {
+        if (this.followupChecks.length >= 12) return;
+        this.followupChecks.push({id: newEntryId(), title: '', purpose: '', planned_at: '',
+            status: 'planned', result: '', observed_at: '', source: ''});
+        this.changeDiagnosticProgress();
+    },
+    getProgressPayload() {
+        return {
+            revision: this.diagnosticRounds[0]?.revision || 0,
+            status: this.diagnosticStatus,
+            standard_condition: this.standardCondition,
+            directions: this.selectedDirections.filter(item => item.title.trim()).map(item => ({...item, title: item.title.trim()})),
+            checks: this.followupChecks.filter(item => item.title.trim()).map(item => ({...item, title: item.title.trim()})),
+            check_plan: this.checkPlan.trim(),
+            intent: this.diagnosticIntent,
+        };
+    },
+    getRoundPayload() {
+        return {
+            reportId: this.md_reportData.report_id,
+            expectedVersion: this.publication?.version || 0,
+            conclusion: this.doctorConclusion.trim(),
+            followup: this.careFollowup.trim(),
+            patientSummary: this.patientSummary.trim(),
+            diagnosticDirections: this.diagnosticDirections.trim(),
+            advice: this.doctorAdvice.trim(),
+            standardCondition: this.standardCondition,
+            progress: this.getProgressPayload(),
+        };
+    },
+    async saveDiagnosticRound() {
+        if (this.incompleteProgress) return this.$message.warning(this.incompleteProgress);
+        const payload = this.getRoundPayload();
+        if (!payload.reportId || !payload.conclusion || this.progressBusy) return;
+        this.roundSaving = true;
+        try {
+            const {data} = await clinicalPost('diagnostic-round', payload);
+            if (this.md_reportData.report_id !== payload.reportId) return;
+            this.diagnosticRounds.unshift(data.data);
+            this.$message.success('本轮诊断记录已保存');
+        } catch (err) {
+            this.$message.error(err.response?.data?.detail || '暂时无法保存诊断记录');
+        } finally {
+            this.roundSaving = false;
+        }
+    },
     resetCareUpdate() {
         this.careFollowup = '';
         this.careUpdate = null;
         this.careUpdateRequest = null;
     },
     async requestCareUpdate() {
-        const reportId = this.md_reportData.report_id;
-        const conclusion = this.doctorConclusion.trim();
-        const followup = this.careFollowup.trim();
-        const expectedVersion = this.publication?.version || 0;
-        if (!reportId || !conclusion || !this.cloudAvailable || this.careUpdateRequest || this.linkSaving) return;
+        if (this.incompleteProgress) return this.$message.warning(this.incompleteProgress);
+        if (this.followupChecks.some(c => (c.status === 'completed') !== !!c.result.trim())) {
+            return this.$message.warning('请核对检查状态，已完成的项目需填写结果，有结果的项目请选择已完成。');
+        }
+        const payload = this.getRoundPayload();
+        const {reportId, expectedVersion} = payload;
+        if (!reportId || !payload.conclusion || !this.cloudAvailable || this.progressBusy) return;
         const attempt = Symbol();
         this.careUpdateRequest = attempt;
         this.careUpdate = null;
         try {
             const {data} = await clinicalPost('report-advice-update', {
-                reportId, conclusion, followup, expectedVersion, consentAccepted: true,
-                patientSummary: this.patientSummary.trim(), diagnosticDirections: this.diagnosticDirections.trim(),
-                advice: this.doctorAdvice.trim(),
+                ...payload, consentAccepted: true,
             });
             if (this.careUpdateRequest !== attempt || reportId !== this.md_reportData.report_id ||
                 expectedVersion !== (this.publication?.version || 0)) return;
-            if (conclusion !== this.doctorConclusion.trim() || followup !== this.careFollowup.trim()) {
+            const unchanged = JSON.stringify(payload) === JSON.stringify(this.getRoundPayload());
+            if (data.round) this.rememberRound(data.round);
+            if (!unchanged) {
                 this.$message.info('评估内容已更新，请重新生成建议。');
                 return;
             }
-            this.careUpdate = data.data;
+            this.careUpdate = {...data.data};
         } catch (err) {
-            if (this.careUpdateRequest === attempt) this.$message.error(err.response?.data?.detail || '暂时无法更新患者建议');
+            if (this.careUpdateRequest === attempt) {
+                const detail = err.response?.data?.detail;
+                if (detail?.round) this.rememberRound(detail.round);
+                this.$message.error(detail?.message || detail || '暂时无法更新患者建议');
+            }
         } finally {
             if (this.careUpdateRequest === attempt) this.careUpdateRequest = null;
+        }
+    },
+    rememberRound(round) {
+        if (this.diagnosticRounds[0]?.revision === round.revision) this.diagnosticRounds.splice(0, 1, round);
+        else this.diagnosticRounds.unshift(round);
+    },
+    async downloadReportImage(source) {
+        const reportId = this.md_reportData.report_id;
+        try {
+            const {data} = await clinicalGet('report-images/' + encodeURIComponent(reportId), {source});
+            const link = document.createElement('a');
+            link.href = 'data:application/octet-stream;base64,' + data.data.base64;
+            link.download = (source === 'submitted' ? '患者提交胸片.' : '本次分析胸片.') + data.data.extension;
+            link.click();
+        } catch (err) {
+            this.$message.error(err.response?.data?.detail || '无法读取原始影像');
+        }
+    },
+    async loadReportSubmission() {
+        if (this.originalSubmissionLoading) return;
+        const reportId = this.md_reportData.report_id;
+        this.originalSubmissionLoading = true;
+        try {
+            const {data} = await clinicalGet('report-submission/' + encodeURIComponent(reportId));
+            if (this.md_reportData.report_id === reportId) this.originalSubmission = data.data;
+        } catch (err) {
+            this.$message.error(err.response?.data?.detail || '无法读取患者原始提交');
+        } finally {
+            this.originalSubmissionLoading = false;
         }
     },
     applyCareUpdate(change) {
@@ -818,7 +1008,8 @@ export default
         this.linkConfirmed = false;
     },
     async linkReport() {
-        if (!this.linkConfirmed || !this.careDraft || this.linkSaving || this.careLoading) return;
+        if (this.incompleteProgress) return this.$message.warning(this.incompleteProgress);
+        if (!this.linkConfirmed || !this.careDraft || this.progressBusy) return;
         this.linkSaving = true;
         try {
             const {data} = await associateDiagnosisReport(this.md_reportData.report_id, this.linkPatientId.trim(), {
@@ -827,12 +1018,16 @@ export default
                 diagnosticDirections: this.diagnosticDirections.trim(),
                 expectedVersion: this.publication?.version || 0,
                 guidelineSourceIds: this.guidelineSourceIds,
+                progress: this.getProgressPayload(), followup: this.careFollowup.trim(),
             });
             if (data.code !== 0) throw new Error(data.msg);
             this.linkedRecord = data.medrecId ? {medrec_id: data.medrecId} : null;
             this.publication = {version: data.version, patient_id: this.linkPatientId,
                 conclusion: this.doctorConclusion.trim(), advice: this.doctorAdvice.trim(), guideline_sources: data.guideline_sources || [],
+                diagnostic_status_label: data.diagnostic_status_label,
                 patient_explanation: data.patient_explanation || { summary: this.patientSummary.trim(), directions: this.diagnosticDirections.trim() }};
+            if (data.round) this.diagnosticRounds.unshift(data.round);
+            this.resetCareUpdate();
             this.careDraft = null;
             this.guidelineSourceIds = [];
             this.linkConfirmed = false;
@@ -986,6 +1181,10 @@ beforeUnmount() {
               <el-checkbox v-model="chestConfirmed" :disabled="requestProcessed">已核对胸片类型、清晰度和患者归属</el-checkbox>
               <div><el-checkbox v-model="localMedGemma" :disabled="requestProcessed">本地生成 MedGemma 胸片描述</el-checkbox></div>
               <small v-if="localMedGemma">本机读片约需一分钟。发起会诊时，影像线索会自动带入。</small>
+              <div v-if="requestOriginalImage && requestOriginalImage !== md_img_base64String" class="image-replacement">
+                <label for="image-use-note">影像替换或未使用原因</label>
+                <el-input id="image-use-note" v-model="imageUseNote" maxlength="500" placeholder="可填写原因，患者原始提交会保留" />
+              </div>
             </div>
           </div>
           <div class="start-screening">
@@ -1101,16 +1300,16 @@ beforeUnmount() {
       />
       <template #footer>
         <el-button @click="md_resultFormVisible=false">关闭</el-button>
-        <el-button v-if="evidenceReport" type="primary" @click="viewFullReport">{{ publication ? '查看正式报告' : '进入医师复核' }}</el-button>
+        <el-button v-if="evidenceReport" type="primary" @click="viewFullReport">{{ publication ? (isTemporaryPublication ? '查看临时报告' : '查看正式报告') : '进入医师复核' }}</el-button>
       </template>
     </el-dialog>
 
-<el-dialog v-model="md_fullReportVisible" :title="publication ? '正式报告与修订' : '编写患者诊疗说明'" width="min(1180px, 96vw)" :close-on-click-modal="false" :append-to-body="!!embeddedReportId" @closed="dismissEmbeddedReport">
+<el-dialog v-model="md_fullReportVisible" :title="publication ? (isTemporaryPublication ? '临时就诊报告与修订' : '正式报告与修订') : '编写患者诊疗说明'" width="min(1180px, 96vw)" :close-on-click-modal="false" :append-to-body="!!embeddedReportId" @closed="dismissEmbeddedReport">
     <div id="report-content" class="report-sheet">
         <!-- 报告头部 -->
         <div style="text-align: center; border-bottom: 2px solid #333; padding-bottom: 15px;">
-            <h2 style="margin: 0;">{{ publication ? '医师正式报告' : 'AI 辅助筛查报告（草稿）' }}</h2>
-            <p>{{ publication ? `已发布第 ${publication.version} 版` : '尚未发布，医生确认结论后患者方可查看' }}</p>
+            <h2 style="margin: 0;">{{ publication ? (isTemporaryPublication ? '医师临时就诊报告（未关联患者）' : '医师正式报告') : 'AI 辅助筛查报告（草稿）' }}</h2>
+            <p>{{ publication ? (isTemporaryPublication ? `已出具第 ${publication.version} 版（临时就诊，未关联患者，患者端不可见）` : `已发布第 ${publication.version} 版`) : '尚未发布，医生确认结论后患者方可查看' }}</p>
             <p style="color: #666; margin: 5px 0;">
                 报告编号: {{ md_reportData.report_id }} | 
                 生成时间: {{ md_reportData.created_at }}
@@ -1153,14 +1352,15 @@ beforeUnmount() {
             <header class="care-header">
                 <h4 id="care-title">医师复核与发布</h4>
                 <ol v-if="canAssociate" class="care-steps">
-                    <li v-for="(step, i) in ['本地筛查', '医师评估', '编写说明', '出具报告']" :key="step"
+                    <li v-for="(step, i) in ['本地筛查', '医师研判', '检查与复评', '报告发布']" :key="step"
                       :class="{ done: i < carePhase, active: i === carePhase }" :aria-current="i === carePhase ? 'step' : undefined">
                       <span aria-hidden="true">{{ i < carePhase ? '✓' : i + 1 }}</span> {{ step }}
                     </li>
                 </ol>
             </header>
             <div v-if="publication" class="published-conclusion">
-                <p><strong>已发布第 {{ publication.version }} 版</strong> · {{ publication.conclusion }}</p>
+                <p><strong>{{ isTemporaryPublication ? `已出具临时报告第 ${publication.version} 版（未关联患者）` : `已发布第 ${publication.version} 版` }}</strong> · {{ publication.diagnostic_status_label || publication.conclusion }}</p>
+                <p v-if="publication.diagnostic_status_label">{{ publication.conclusion }}</p>
                 <p>{{ publication.advice || '未填写医师建议' }}</p>
                 <a v-for="source in publication.guideline_sources" :key="source.id" :href="source.url"
                   target="_blank" rel="noopener noreferrer">{{ source.source }} · {{ source.section }} · {{ source.title }}</a>
@@ -1169,15 +1369,133 @@ beforeUnmount() {
             <div v-if="canAssociate" class="care-body care-columns">
               <div class="care-editor">
                 <div class="care-section">
+                    <label for="diagnostic-status">诊断状态</label>
+                    <select id="diagnostic-status" class="diagnostic-select" v-model="diagnosticStatus" :disabled="progressBusy" @change="changeDiagnosticStatus">
+                        <option v-for="(label, status) in diagnosticStatuses" :key="status" :value="status">{{ label }}</option>
+                    </select>
+                    <label v-if="diagnosticStatus !== 'no_abnormality'" for="standard-condition">指南核对病种（可选）</label>
+                    <select v-if="diagnosticStatus !== 'no_abnormality'" id="standard-condition" class="diagnostic-select"
+                      v-model="standardCondition" :disabled="progressBusy" @change="changeDiagnosticStatus">
+                        <option value="">从评估中匹配</option>
+                        <option v-for="condition in ['成人社区获得性肺炎', '慢性阻塞性肺疾病', '肺结核', '疑似肺癌']"
+                          :key="condition" :value="condition">{{ condition }}</option>
+                    </select>
                     <label for="care-conclusion">本次医师评估</label>
                     <el-input id="care-conclusion" v-model="doctorConclusion" type="textarea" :rows="2" maxlength="4000"
-                      :disabled="careLoading || linkSaving" placeholder="填写核对后的评估，诊断尚不确定时可写明待确认事项。" @input="careUpdate=null; invalidateCareDraft()" />
+                      :disabled="progressBusy" placeholder="填写核对后的评估，诊断尚不确定时可写明待确认事项。" @input="careUpdate=null; invalidateCareDraft()" />
                     <div class="care-actions">
                         <el-button type="primary" :loading="careLoading" :disabled="!doctorConclusion.trim() || linkSaving || !!careDraft" @click="saveCareDiagnosis">
-                          {{ careDraft ? '已保存评估' : '保存评估并查指南' }}
+                          {{ careDraft ? '已保存评估' : diagnosticStatus === 'confirmed' ? '保存评估并查指南' : '保存评估' }}
                         </el-button>
                     </div>
                 </div>
+                <details class="care-update" open>
+                    <summary><strong>{{ {plan:'初诊方向与检查计划', reassess:'检查结果与综合复评', report:'报告说明与后续建议'}[diagnosticIntent] }}</strong></summary>
+                    <p class="care-hint">{{ careStepHint }}</p>
+                    <fieldset :disabled="progressBusy" class="diagnostic-fieldset">
+                        <div v-if="directionOptions.length" class="care-actions">
+                            <strong>会诊提出的方向</strong>
+                            <el-button plain size="small" :disabled="progressBusy || selectedDirections.length >= 12"
+                              @click="directionOptions.forEach(addDiagnosticDirection)">全部纳入待研判</el-button>
+                        </div>
+                        <article v-for="(direction, index) in directionOptions" :key="'ai-' + index" class="diagnostic-direction">
+                            <strong>{{ direction.title }}</strong>
+                            <p>{{ direction.basis }}</p>
+                            <p>{{ direction.verification }} · {{ direction.evidence_ids?.join('、') }}</p>
+                            <el-button plain size="small" :disabled="progressBusy || selectedDirections.length >= 12 || selectedDirections.some(item => item.title.trim() === direction.title)"
+                              @click="addDiagnosticDirection(direction)">纳入研判</el-button>
+                        </article>
+                        <p v-if="selectedDirections.length" class="care-hint">
+                          医师保留 {{ selectedDirections.filter(item => item.decision === 'retained').length }} 项 ·
+                          待研判 {{ selectedDirections.filter(item => item.decision === 'undecided').length }} 项 ·
+                          暂不考虑 {{ selectedDirections.filter(item => item.decision === 'deferred').length }} 项
+                        </p>
+                        <article v-for="(direction, index) in selectedDirections" :key="direction.id || index" class="diagnostic-direction">
+                            <label :for="'direction-' + index">诊断方向</label>
+                            <el-input :id="'direction-' + index" v-model="direction.title" maxlength="120" @input="changeDiagnosticProgress" />
+                            <p v-if="direction.basis">{{ direction.basis }}</p>
+                            <p v-if="direction.verification">{{ direction.verification }}</p>
+                            <p v-if="direction.evidence_ids?.length" class="care-hint">证据 {{ direction.evidence_ids.join('、') }}</p>
+                            <label :for="'decision-' + index">医师意见</label>
+                            <select :id="'decision-' + index" class="diagnostic-select" v-model="direction.decision" @change="changeDiagnosticProgress">
+                                <option value="undecided">待研判</option>
+                                <option value="retained">保留</option>
+                                <option value="deferred">暂不考虑</option>
+                            </select>
+                            <el-input v-model="direction.note" :aria-label="'方向 ' + (index + 1) + ' 的依据'" placeholder="填写取舍依据（可选）" maxlength="500" @input="changeDiagnosticProgress" />
+                            <el-button link :disabled="progressBusy" @click="selectedDirections.splice(index, 1); changeDiagnosticProgress()">移除</el-button>
+                        </article>
+                        <el-button plain :disabled="progressBusy || selectedDirections.length >= 12" @click="addDiagnosticDirection()">添加医师方向</el-button>
+                        <label for="diagnostic-plan">检查计划</label>
+                        <el-input id="diagnostic-plan" v-model="checkPlan" type="textarea" :rows="2" maxlength="2000"
+                          placeholder="填写拟安排的检查及目的" @input="changeDiagnosticProgress" />
+                        <details v-for="(check, index) in followupChecks" :key="check.id || index" class="diagnostic-direction" open>
+                            <summary>{{ check.title || '新增检查项目' }}</summary>
+                            <div class="check-fields" @input="changeDiagnosticProgress">
+                                <label>检查项目 <input v-model.trim="check.title" maxlength="120" /></label>
+                                <label>检查目的 <input v-model.trim="check.purpose" maxlength="500" /></label>
+                                <label>计划日期 <input v-model="check.planned_at" type="date" /></label>
+                                <label>状态 <select v-model="check.status">
+                                    <option value="planned">计划检查</option>
+                                    <option value="completed">已完成</option>
+                                    <option value="cancelled">已取消</option>
+                                </select></label>
+                                <label>结果日期 <input v-model="check.observed_at" type="date" /></label>
+                                <label>资料来源 <input v-model.trim="check.source" maxlength="120" /></label>
+                                <label class="check-result">检查结果 <textarea v-model.trim="check.result" maxlength="1000" rows="2" /></label>
+                            </div>
+                            <el-button link :disabled="progressBusy" @click="followupChecks.splice(index, 1); changeDiagnosticProgress()">移除项目</el-button>
+                        </details>
+                        <el-button plain :disabled="progressBusy || followupChecks.length >= 12" @click="addFollowupCheck()">添加检查项目</el-button>
+                        <label for="care-followup">本轮检查结果或病情变化</label>
+                        <el-input id="care-followup" v-model="careFollowup" type="textarea" :rows="3" maxlength="2000"
+                          placeholder="可记录检查项目、时间、结果和医生观察" @input="changeDiagnosticProgress" />
+                        <p v-if="cloudAvailable" class="care-hint">生成建议时会发送本轮与近期评估、诊断方向、检查记录及报告草稿，请填写去标识化文字。</p>
+                        <p v-else class="care-hint">当前云端不可用，可以手动记录、复评并出具报告。</p>
+                        <p v-if="diagnosticRounds.length > 8" class="care-hint">AI 会结合最近八轮和本次保留的方向。全部轮次可在下方查看。</p>
+                        <div class="care-actions">
+                            <el-button plain :loading="roundSaving" :disabled="!doctorConclusion.trim() || progressBusy" @click="saveDiagnosticRound">保存本轮记录</el-button>
+                            <el-button v-if="cloudAvailable" type="primary" :loading="!!careUpdateRequest" :disabled="!doctorConclusion.trim() || progressBusy"
+                              @click="requestCareUpdate">{{ diagnosticActionLabel }}</el-button>
+                        </div>
+                    </fieldset>
+                        <div v-if="careUpdate" class="care-update-preview" aria-live="polite">
+                            <p v-if="careUpdate.update_note">{{ careUpdate.update_note }}</p>
+                            <ul v-if="careUpdate.direction_reviews?.length" class="direction-reviews">
+                                <li v-for="(item, i) in careUpdate.direction_reviews" :key="i">
+                                    <strong>{{ item.title }}</strong>
+                                    <span>{{ {supports:'支持增加', weakens:'支持减弱', unclear:'仍待明确'}[item.effect] }}</span>
+                                    <p>{{ item.reason }}</p>
+                                    <p v-if="item.next">下一步核对 {{ item.next }}</p>
+                                </li>
+                            </ul>
+                            <p v-if="careUpdate.no_check_reason">{{ careUpdate.no_check_reason }}</p>
+                            <p v-if="careUpdate.missing" role="status">{{ careUpdate.missing }}</p>
+                            <article v-for="change in careUpdateChanges" :key="change.key">
+                                <strong>{{ change.label }}</strong>
+                                <details v-if="change.current"><summary>查看原文字</summary><p>{{ change.current }}</p></details>
+                                <p>{{ change.value }}</p>
+                                <el-button size="small" plain :disabled="progressBusy" @click="applyCareUpdate(change)">采用这段</el-button>
+                            </article>
+                        </div>
+                    <details v-if="diagnosticRounds.length" class="diagnostic-history">
+                        <summary>历次记录（{{ diagnosticRounds.length }}）</summary>
+                        <details v-for="round in diagnosticRounds" :key="round.revision" class="diagnostic-direction">
+                            <summary>{{ new Date(round.created_at * 1000).toLocaleString() }} · {{ diagnosticStatuses[round.status] }}{{ round.source === 'publication' ? ' · 已发布' : '' }}</summary>
+                            <p>{{ round.conclusion }}</p>
+                            <ul v-if="round.directions.length">
+                                <li v-for="(direction, index) in round.directions" :key="index">{{ direction.title }} · {{ {undecided:'待研判', retained:'保留', deferred:'暂不考虑'}[direction.decision] }} {{ direction.note }}</li>
+                            </ul>
+                            <p v-if="round.check_plan"><strong>检查计划</strong> {{ round.check_plan }}</p>
+                            <p v-if="round.followup"><strong>本轮检查结果</strong> {{ round.followup }}</p>
+                            <ul v-if="round.checks?.length">
+                                <li v-for="check in round.checks" :key="check.id">{{ check.title }} · {{ {planned:'计划检查', completed:'已完成', cancelled:'已取消'}[check.status] }} {{ check.observed_at || check.planned_at }} {{ check.result }}</li>
+                            </ul>
+                            <p v-if="round.draft?.update_note"><strong>AI 复评</strong> {{ round.draft.update_note }}</p>
+                            <p v-for="(item,i) in round.draft?.direction_reviews || []" :key="'review-'+i">{{ item.title }} · {{ item.reason }} {{ item.next }}</p>
+                        </details>
+                    </details>
+                </details>
                 <div class="care-section" aria-live="polite">
                     <div class="care-actions">
                         <el-button v-if="canImportPatientDraft" plain :disabled="linkSaving" @click="importReviewDraft">填入患者版会诊草稿</el-button>
@@ -1186,11 +1504,11 @@ beforeUnmount() {
                     <label for="care-summary">本次检查说明</label>
                     <el-input id="care-summary" v-model="patientSummary" type="textarea" :rows="3" maxlength="4000" :disabled="linkSaving"
                       placeholder="用通俗的话说明检查发现、已确认的结论和仍需观察的问题" @input="linkConfirmed=false" />
-                    <label for="care-directions">可能的诊断方向与待确认事项</label>
+                    <label for="care-directions">{{ diagnosticStatus === 'confirmed' ? '已明确的诊断及含义' : diagnosticStatus === 'no_abnormality' ? '检查范围与仍需关注的问题' : '可能的诊断方向与待确认事项' }}</label>
                     <el-input id="care-directions" v-model="diagnosticDirections" type="textarea" :rows="5" maxlength="4000" :disabled="linkSaving"
                       placeholder="每个方向单独一段，写明为什么考虑、还需要核对什么" @input="linkConfirmed=false" />
-                    <p v-if="careDraft && !careDraft.sources.length" class="care-hint care-guideline-empty" role="status">指南提示：{{ careDraft.message }}</p>
-                    <details v-if="careDraft && careDraft.sources.length" class="care-guidelines" open>
+                    <p v-if="careDraft && !careDraft.sources.length && (standardCondition || diagnosticStatus === 'confirmed')" class="care-hint care-guideline-empty" role="status">指南提示：{{ careDraft.message }}</p>
+                    <details v-if="careDraft && careDraft.sources.length && diagnosticStatus !== 'no_abnormality'" class="care-guidelines" open>
                     <summary>查看指南依据</summary><p class="care-hint">{{ careDraft.message }}</p>
                     <article v-for="source in careDraft.sources" :key="source.id" class="guideline-card">
                         <div><strong>{{ source.title }}</strong><p>{{ source.draft }}</p>
@@ -1205,24 +1523,6 @@ beforeUnmount() {
                     <label for="care-advice">接下来怎么办（给患者）</label>
                     <el-input id="care-advice" v-model="doctorAdvice" type="textarea" :rows="4" maxlength="4000"
                       :disabled="linkSaving" placeholder="写清下一步找谁核对、要带哪些资料、如何安排复查，以及哪些变化值得尽快就医。" @input="linkConfirmed=false" />
-                    <details v-if="cloudAvailable" class="care-update">
-                        <summary>按医师评估更新建议</summary>
-                        <label for="care-followup">新增检查或病情变化（可选）</label>
-                        <el-input id="care-followup" v-model="careFollowup" type="textarea" :rows="2" maxlength="2000"
-                          placeholder="填写本次新获得的临床信息" @input="careUpdate=null" />
-                        <p class="care-hint">生成时会向云端发送本次评估、补充信息和当前建议，结合已有筛查证据更新草稿。请使用去标识化文字。</p>
-                        <el-button plain type="primary" :loading="!!careUpdateRequest" :disabled="!doctorConclusion.trim() || linkSaving"
-                          @click="requestCareUpdate">生成更新草稿</el-button>
-                        <div v-if="careUpdate" class="care-update-preview" aria-live="polite">
-                            <p v-if="careUpdate.update_note">{{ careUpdate.update_note }}</p>
-                            <article v-for="change in careUpdateChanges" :key="change.key">
-                                <strong>{{ change.label }}</strong>
-                                <details v-if="change.current"><summary>查看原文字</summary><p>{{ change.current }}</p></details>
-                                <p>{{ change.value }}</p>
-                                <el-button size="small" plain :disabled="linkSaving" @click="applyCareUpdate(change)">采用这段</el-button>
-                            </article>
-                        </div>
-                    </details>
                     <div v-if="careDraft" class="care-actions">
                         <span v-if="linkPatientId"><strong>关联患者</strong> {{ linkPatientName || md_reportData.patient_name }}</span>
                         <span v-else>临时就诊 · 可直接出具报告</span>
@@ -1233,8 +1533,8 @@ beforeUnmount() {
                     </div>
                     <div v-if="careDraft" class="care-publish">
                         <el-checkbox v-model="linkConfirmed" :disabled="linkSaving">{{ linkPatientId ? '已核对说明及患者身份' : '已核对临时就诊说明' }}</el-checkbox>
-                        <el-button type="primary" :loading="linkSaving" :disabled="!linkConfirmed || (!!guidelineSourceIds.length && !doctorAdvice.trim())"
-                          @click="linkReport">{{ linkPatientId ? '发布并关联病历' : '出具临时报告' }}</el-button>
+                        <el-button type="primary" :loading="linkSaving" :disabled="progressBusy || !linkConfirmed || (!!guidelineSourceIds.length && !doctorAdvice.trim())"
+                          @click="linkReport">{{ linkPatientId ? (diagnosticStatus === 'pending' || diagnosticStatus === 'awaiting_checks' ? '发布阶段说明' : '发布最终报告') : '出具临时报告' }}</el-button>
                         <small v-if="!linkConfirmed || (!!guidelineSourceIds.length && !doctorAdvice.trim())" class="publish-missing">
                           尚缺：{{ [!linkConfirmed ? (linkPatientId ? '勾选已核对说明及患者身份' : '勾选已核对临时就诊说明') : '', !!guidelineSourceIds.length && !doctorAdvice.trim() ? '填写医师建议' : ''].filter(Boolean).join('；') }}
                         </small>
@@ -1247,12 +1547,26 @@ beforeUnmount() {
         </section>
 
         <details class="report-evidence"><summary>查看本次影像、主诉与 AI 筛查记录</summary>
+        <section v-if="md_reportData.request_id" class="care-section">
+            <el-button plain :loading="originalSubmissionLoading" @click="loadReportSubmission">查看患者原始提交</el-button>
+            <div v-if="originalSubmission" class="diagnostic-direction">
+                <p>{{ originalSubmission.submitted_at }} · {{ originalSubmission.profile.full_name }} · {{ originalSubmission.profile.sex }} · {{ originalSubmission.profile.age }}</p>
+                <p>原始主诉 · {{ originalSubmission.complaint || '未填写' }}</p>
+                <p v-if="originalSubmission.profile.history">提交时健康史 · {{ originalSubmission.profile.history }}</p>
+            </div>
+        </section>
         <!-- 1. 影像分析 -->
         <div style="margin: 15px 0; border: 1px solid #ddd; padding: 15px; border-radius: 6px;">
             <h4 style="margin-top: 0;">1. 影像分析结果</h4>
             <div style="display: flex; gap: 20px; flex-wrap: wrap;">
                 <div style="flex: 1; min-width: 200px;">
                     <p><strong>影像类型：</strong>{{ md_reportData.image_type }}</p>
+                    <template v-if="md_reportData.image_source">
+                        <p>影像来源 · {{ {submitted:'使用患者原始提交', replaced:'使用医师替换影像', omitted:'本次未使用患者原图', uploaded:'使用医师上传影像', none:'本次没有影像'}[md_reportData.image_source.usage] }}</p>
+                        <p v-if="md_reportData.image_source.note">{{ md_reportData.image_source.note }}</p>
+                        <el-button v-if="md_reportData.image_source.submitted_sha256" link @click="downloadReportImage('submitted')">下载患者原图</el-button>
+                        <el-button v-if="md_reportData.image_source.used_sha256 && md_reportData.image_source.usage !== 'submitted'" link @click="downloadReportImage('used')">下载本次分析原图</el-button>
+                    </template>
                     <p v-if="md_reportData.image_info" :title="md_reportData.image_info.sha256">
                         <strong>文件指纹：</strong>{{ md_reportData.image_info.sha256.slice(0,12) }}
                         · {{ md_reportData.image_info.width }} × {{ md_reportData.image_info.height }}
@@ -1313,7 +1627,8 @@ beforeUnmount() {
     <template #footer>
         <el-button @click="md_fullReportVisible=false; md_resultFormVisible=true">返回分析结果</el-button>
         <el-button @click="exportPDF()">导出详细报告</el-button>
-        <el-button v-if="publication" type="primary" @click="exportPDF(md_reportData.report_id, 'patient')">导出患者版 PDF</el-button>
+        <el-button v-if="publication && publication.patient_id" type="primary" @click="exportPDF(md_reportData.report_id, 'patient')">导出患者版 PDF</el-button>
+        <small v-if="isTemporaryPublication" style="color:#909399;margin-left:8px;">临时就诊报告未关联患者，不提供患者版 PDF</small>
     </template>
 </el-dialog>
 
@@ -1368,9 +1683,21 @@ beforeUnmount() {
 .care-actions, .care-publish { display:flex; flex-wrap:wrap; gap:.55rem; align-items:center; }
 .care-update { padding:.65rem .8rem; border:1px solid #d3e5ef; border-radius:.55rem; background:#f5fafc; }
 .care-update summary { cursor:pointer; color:#245a72; }
-.care-update > label { display:block; margin:.65rem 0 .3rem; }
+.diagnostic-fieldset { min-width:0; margin:.65rem 0 0; padding:0; border:0; }
+.diagnostic-fieldset label { display:block; margin:.65rem 0 .3rem; }
+.diagnostic-select { width:100%; min-height:40px; padding:.4rem .65rem; border:1px solid #cedee9; border-radius:.45rem; background:#fff; color:#18394c; font:inherit; }
+.diagnostic-direction { margin:.6rem 0; padding:.65rem; border:1px solid #d3e5ef; border-radius:.45rem; background:#fff; }
+.diagnostic-direction p { margin:.35rem 0; white-space:pre-wrap; overflow-wrap:anywhere; }
+.diagnostic-history { margin-top:.7rem; }
+.check-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:.5rem; }
+.check-fields input, .check-fields select, .check-fields textarea { display:block; width:100%; padding:.4rem; border:1px solid #cedee9; border-radius:.35rem; font:inherit; }
+.check-result { grid-column:1/-1; }
 .care-update-preview article { margin:.55rem 0 0; padding:.55rem 0; border-top:1px solid #d3e5ef; }
 .care-update-preview p { white-space:pre-wrap; overflow-wrap:anywhere; }
+.direction-reviews { padding:0; list-style:none; }
+.direction-reviews li { border-left:3px solid #438bb8; background:#fff; padding:.65rem .85rem; margin:.5rem 0; }
+.direction-reviews span { color:#195478; margin-left:.65rem; font-size:.92em; }
+.direction-reviews p { margin:.3rem 0 0; }
 .care-hint, .guideline-card p { margin:.25rem 0; font-size:.9rem; line-height:1.5; }
 .guideline-card { display:flex; justify-content:space-between; align-items:flex-start; gap:.65rem; background:white; border:1px solid #d1e3ee; border-left:3px solid #3597a9; border-radius:.55rem; padding:.7rem .8rem; }
 .guideline-card a, .published-conclusion a { color:#0c5f83; font-size:.84rem; }

@@ -122,7 +122,8 @@ const router = createRouter({
           path: 'KnowledgeOverview',
           name: 'KnowledgeOverview',
           meta: {
-            title: '知识库管理 - 智能多模态辅助诊疗系统'
+            title: '知识库管理 - 智能多模态辅助诊疗系统',
+            roles: ['doctor', 'admin']
           },
           component: () => import('@/components/modules/KnowledgeOverview.vue'),
         },

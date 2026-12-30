@@ -19,6 +19,7 @@ const remaining = ref(null);
 const error = ref('');
 const conversation = ref(null);
 const following = ref(true);
+let controller = null;
 
 function trackScroll() {
   const view = conversation.value;
@@ -44,21 +45,31 @@ async function ask() {
   const text = question.value.trim();
   busy.value = true;
   error.value = '';
+  controller = new AbortController();
   const last = messages.value.at(-1);
   if (last?.role !== 'patient' || last.text !== text) messages.value.push({ role: 'patient', text });
   scrollToLatest(true);
   try {
-    const {data} = await clinicalPost('assistant', {question: text, cloudConsent: true});
+    const {data} = await clinicalPost('assistant', {question: text, cloudConsent: true}, {timeout: 30000, signal: controller.signal});
     messages.value.push({role: 'assistant', text: data.data.answer, source: '云端 AI'});
     remaining.value = data.data.remaining;
     question.value = '';
   } catch (err) {
-    error.value = err.response?.data?.detail || '助手暂时不可用，请重试。';
+    if (err.code === 'ERR_CANCELED' || err.name === 'CanceledError' || err.name === 'AbortError') {
+      error.value = '已取消本次提问。';
+    } else if (err.code === 'ECONNABORTED' || err.code === 'ETIMEDOUT') {
+      error.value = '等待超时，助手暂时没有响应，请稍后重试。';
+    } else {
+      error.value = err.response?.data?.detail || '助手暂时不可用，请重试。';
+    }
   } finally {
     busy.value = false;
-    consent.value = false;
+    controller = null;
     scrollToLatest();
   }
+}
+function cancelAsk() {
+  if (controller) controller.abort();
 }
 </script>
 
@@ -88,7 +99,10 @@ async function ask() {
         <p class="muted">请勿输入姓名、联系方式或个人检查资料。查看个人诊疗结论，请以医生发布的报告为准。</p>
         <label class="consent"><input v-model="consent" type="checkbox" :disabled="busy" /> 同意发送本次问题</label>
         <div class="send-row"><small>{{ question.length }}/500<span v-if="remaining !== null"> · 剩余 {{ remaining }} 次</span></small>
-          <el-button type="primary" native-type="submit" :icon="Promotion" :loading="busy" :disabled="!consent || !question.trim()">发送问题</el-button></div>
+          <div class="send-actions">
+            <el-button v-if="busy" native-type="button" @click="cancelAsk">取消</el-button>
+            <el-button type="primary" native-type="submit" :icon="Promotion" :loading="busy" :disabled="!consent || !question.trim()">发送问题</el-button>
+          </div></div>
         <p v-if="error" role="alert" class="assistant-error">{{ error }}</p>
       </form>
     </section>
@@ -120,6 +134,7 @@ async function ask() {
 textarea { display:block; box-sizing:border-box; width:100%; margin-top:.4rem; padding:.65rem; border:1px solid var(--mm-border,#d3e7db); border-radius:.6rem; font:inherit; resize:vertical; max-height:8rem; color:inherit; }
 .muted,small { color:var(--mm-muted,#496b5d); font-size:.81rem; } .muted { margin:.4rem 0 .55rem; }
 .consent,.send-row { display:flex; align-items:center; gap:.55rem; } .send-row { justify-content:space-between; margin-top:.55rem; }
+.send-actions { display:flex; align-items:center; gap:.5rem; flex:none; }
 .assistant-error { margin:.55rem 0 0; color:#a12b2b; }
 .consent input { accent-color:var(--mm-accent,#286d50); }
 </style>

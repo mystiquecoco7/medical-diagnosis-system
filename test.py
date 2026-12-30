@@ -1,15 +1,17 @@
+import argparse
 import os
+from pathlib import Path
 import torch
 import torch.nn as nn
 from torchvision import datasets, transforms, models
 from torch.utils.data import DataLoader
-from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score, confusion_matrix, roc_auc_score, brier_score_loss
 from modules.image_analysis.image_processor import prepare_chest_image, PREPROCESS_PROFILE
+from utils.project_paths import local_file
 
-def evaluate_model():
-    # 1. 数据路径
-    data_dir = os.getenv("MMADS_DATA_DIR", "./data/raw")
-    model_path = os.getenv("MMADS_MODEL_PATH", "./models/pneumonia_resnet18.pth")
+def evaluate_model(data_dir, model_path):
+    from sklearn.metrics import (accuracy_score, brier_score_loss, confusion_matrix,
+                                 f1_score, precision_score, recall_score, roc_auc_score)
+
     print(f"预处理配置: {PREPROCESS_PROFILE}")
     
     # 2. 数据预处理
@@ -34,15 +36,11 @@ def evaluate_model():
     device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
     print(f"使用设备: {device}")
     
-    model = models.resnet18(pretrained=False)
+    model = models.resnet18(weights=None)
     num_ftrs = model.fc.in_features
     model.fc = nn.Linear(num_ftrs, 2)
     
-    if not os.path.exists(model_path):
-        print(f"❌ 模型文件不存在: {model_path}")
-        return
-    
-    state_dict = torch.load(model_path, map_location=device)
+    state_dict = torch.load(model_path, map_location=device, weights_only=True)
     model.load_state_dict(state_dict)
     model = model.to(device)
     model.eval()
@@ -65,9 +63,9 @@ def evaluate_model():
     
     # 计算指标
     accuracy = accuracy_score(all_labels, all_preds)
-    precision = precision_score(all_labels, all_preds, average='weighted')
-    recall = recall_score(all_labels, all_preds, average='weighted')
-    f1 = f1_score(all_labels, all_preds, average='weighted')
+    precision = precision_score(all_labels, all_preds, average='weighted', zero_division=0)
+    recall = recall_score(all_labels, all_preds, average='weighted', zero_division=0)
+    f1 = f1_score(all_labels, all_preds, average='weighted', zero_division=0)
     
     print(f"\n✅ 准确率 (Accuracy): {accuracy:.4f}")
     print(f"✅ 精确率 (Precision): {precision:.4f}")
@@ -88,4 +86,14 @@ def evaluate_model():
     print(f"实际肺炎:    {cm[1][0]:<6}    {cm[1][1]:<6}")
 
 if __name__ == '__main__':
-    evaluate_model()
+    parser = argparse.ArgumentParser(description="评估胸片二分类模型。")
+    parser.add_argument("--data", type=Path, default=os.getenv("MMADS_DATA_DIR", "./data/raw"),
+                        help="包含 test/NORMAL 和 test/PNEUMONIA 的数据集根目录。")
+    parser.add_argument("--weights", type=Path,
+                        default=os.getenv("MMADS_MODEL_PATH") or local_file("models/pneumonia_resnet18.pth"))
+    args = parser.parse_args()
+    if not all((args.data / "test" / label).is_dir() for label in ("NORMAL", "PNEUMONIA")):
+        parser.error(f"请指定包含 test/NORMAL 和 test/PNEUMONIA 的数据集，当前路径为 {args.data}。")
+    if not args.weights.is_file():
+        parser.error(f"未找到模型权重 {args.weights}。")
+    evaluate_model(args.data, args.weights)

@@ -1,0 +1,170 @@
+{
+  "model_id": "mmads-roi-cross-attention-v1",
+  "weights_sha256": "68445bf773ac219f75f7cb9b44cb0e3c5af87f9180982bcbd42002fb42ebffba",
+  "vocab_sha256": "b2b8f138c2a40303568684c10e985f2008d98e98f79d11706cd3637a49a18bc6",
+  "parser_version": "clinical-text-v2",
+  "audit_sha256": "e6b0a667c4579343e902b7c1d1f3520b3cd8b138b6046eeb96c318b6e0fc07c0",
+  "training_studies": 1966,
+  "mentioned": {
+    "fever": {
+      "studies": 1,
+      "classes": {
+        "Consolidation": {
+          "positive": 0,
+          "negative": 0
+        }
+      }
+    },
+    "cough": {
+      "studies": 0,
+      "classes": {
+        "Consolidation": {
+          "positive": 0,
+          "negative": 0
+        }
+      }
+    },
+    "sputum": {
+      "studies": 5,
+      "classes": {
+        "Consolidation": {
+          "positive": 1,
+          "negative": 3
+        }
+      }
+    },
+    "dyspnea": {
+      "studies": 285,
+      "classes": {
+        "PleuralEffusion": {
+          "positive": 17,
+          "negative": 193
+        },
+        "Atelectasis": {
+          "positive": 24,
+          "negative": 0
+        },
+        "Emphysema": {
+          "positive": 22,
+          "negative": 0
+        }
+      }
+    },
+    "chest_pain": {
+      "studies": 495,
+      "classes": {
+        "PleuralEffusion": {
+          "positive": 15,
+          "negative": 345
+        },
+        "Pneumothorax": {
+          "positive": 6,
+          "negative": 384
+        }
+      }
+    },
+    "hemoptysis": {
+      "studies": 11,
+      "classes": {
+        "NoduleMass": {
+          "positive": 0,
+          "negative": 4
+        }
+      }
+    },
+    "wheeze": {
+      "studies": 21,
+      "classes": {
+        "PulmonaryEdema": {
+          "positive": 0,
+          "negative": 0
+        }
+      }
+    },
+    "fatigue": {
+      "studies": 20,
+      "classes": {}
+    },
+    "chills": {
+      "studies": 2,
+      "classes": {
+        "Consolidation": {
+          "positive": 0,
+          "negative": 1
+        }
+      }
+    },
+    "weight_loss": {
+      "studies": 0,
+      "classes": {
+        "NoduleMass": {
+          "positive": 0,
+          "negative": 0
+        }
+      }
+    },
+    "night_sweats": {
+      "studies": 0,
+      "classes": {
+        "NoduleMass": {
+          "positive": 0,
+          "negative": 0
+        }
+      }
+    },
+    "trauma": {
+      "studies": 5,
+      "classes": {
+        "Pneumothorax": {
+          "positive": 0,
+          "negative": 4
+        },
+        "Fracture": {
+          "positive": 0,
+          "negative": 0
+        }
+      }
+    },
+    "smoking": {
+      "studies": 11,
+      "classes": {
+        "Emphysema": {
+          "positive": 3,
+          "negative": 0
+        }
+      }
+    },
+    "onset": {
+      "studies": 0,
+      "classes": {}
+    },
+    "course": {
+      "studies": 9,
+      "classes": {}
+    },
+    "location": {
+      "studies": 31,
+      "classes": {}
+    },
+    "temperature": {
+      "studies": 0,
+      "classes": {}
+    },
+    "oxygen": {
+      "studies": 0,
+      "classes": {}
+    },
+    "respiration": {
+      "studies": 0,
+      "classes": {}
+    },
+    "pulse": {
+      "studies": 0,
+      "classes": {}
+    },
+    "duration": {
+      "studies": 52,
+      "classes": {}
+    }
+  }
+}

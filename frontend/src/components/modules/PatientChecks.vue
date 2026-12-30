@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
+import { ElMessageBox } from 'element-plus';
 import { Delete, Document, FolderOpened, Refresh, Upload } from '@element-plus/icons-vue';
 import { clinicalGet, clinicalPost, convertBlobToBase64 } from '@/api/api';
 
@@ -32,15 +33,24 @@ async function load() {
     const [checks, links, health, clinicians] = await Promise.all([
       clinicalGet('requests'), clinicalGet('patient-links'), clinicalGet('profile'), clinicalGet('doctors'),
     ]);
-    requests.value = checks.data.data;
-    patientLinks.value = links.data.data;
-    Object.assign(profile, health.data.data);
-    doctors.value = clinicians.data.data;
+    requests.value = checks.data.data || [];
+    patientLinks.value = links.data.data || [];
+    Object.assign(profile, health.data.data || {});
+    doctors.value = clinicians.data.data || [];
   } catch (err) { fail(err); }
   finally { loading.value = false; }
 }
 async function decideLink(row, accepted) {
   if (linkBusy.value) return;
+  try {
+    await ElMessageBox.confirm(
+      accepted
+        ? `同意 ${row.doctor_name} 的关联申请？同意后该医师可读取您的健康档案并关联报告。`
+        : `拒绝 ${row.doctor_name} 的关联申请？拒绝后该医师无法关联您的检查与报告。`,
+      accepted ? '同意关联' : '拒绝关联',
+      { confirmButtonText: accepted ? '同意' : '拒绝', cancelButtonText: '取消', type: accepted ? 'info' : 'warning' }
+    );
+  } catch { return; }
   linkBusy.value = true;
   try {
     await clinicalPost(`patient-links/${row.link_id}/decision`,{accepted});
@@ -88,7 +98,11 @@ async function submitRequest() {
   finally { saving.value = false; }
 }
 async function withdraw(row) {
-  if (!window.confirm('撤回尚未处理的检查请求？提交的影像和主诉将被清除。')) return;
+  try {
+    await ElMessageBox.confirm('撤回尚未处理的检查请求？提交的影像和主诉将被清除。', '撤回请求', {
+      confirmButtonText: '撤回', cancelButtonText: '取消', type: 'warning',
+    });
+  } catch { return; }
   try {
     await clinicalPost('requests/' + row.request_id + '/cancel');
     await load();

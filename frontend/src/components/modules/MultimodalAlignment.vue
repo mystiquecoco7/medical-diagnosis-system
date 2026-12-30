@@ -19,7 +19,9 @@ const percent = value => value == null ? '—' : (value * 100).toFixed(1) + '%';
           <tr v-for="row in rows" :key="row.class_name">
             <th scope="row">{{ row.label }}</th>
             <td>
-              <span v-if="row.regular_count">{{ row.regular_count }} 处 · 最高 {{ percent(row.max_confidence) }}</span>
+              <span v-if="row.official_count">正式定位 {{ row.official_count }} 处 · 最高 {{ percent(row.max_confidence) }}</span>
+              <span v-if="row.tentative_count" class="candidate">待复核 {{ row.tentative_count }} 处</span>
+              <span v-if="row.regular_count && row.official_count == null">{{ row.regular_count }} 处 · 最高 {{ percent(row.max_confidence) }}</span>
               <span v-if="row.candidate_count" class="candidate">{{ row.candidate_count }} 处低置信候选 · 最高 {{ percent(row.candidate_max_confidence) }}</span>
               <span v-if="!row.regular_count && !row.candidate_count">暂无对应定位</span>
             </td>
